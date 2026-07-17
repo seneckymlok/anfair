@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.local
+.env*.local
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+.next/
+supabase/.branches/
+supabase/.temp/
+.DS_Store
