@@ -77,15 +77,14 @@ export default async function Home() {
       <main className="mx-auto w-full max-w-4xl flex-1 px-6">
         {/* ── the question ── */}
         <section
-          className={`hero-glow flex flex-col items-center text-center ${hasLeads ? "pt-14" : "pt-[15vh]"}`}
+          className={`flex flex-col items-center text-center ${hasLeads ? "pt-16" : "pt-[18vh]"}`}
         >
           <h1 className="flex items-center gap-4 font-serif text-4xl leading-tight tracking-tight text-ink">
             <Logo size={34} />
             Who are we hunting today?
           </h1>
-          <p className="mt-4 max-w-md text-[15px] leading-relaxed text-muted">
-            Every fact pulled from official registries and live websites.
-            Nothing invented.
+          <p className="mt-4 text-[15px] text-muted">
+            Verified facts from official registries. Nothing invented.
           </p>
           <HuntForm />
         </section>
@@ -106,35 +105,18 @@ export default async function Home() {
             </ul>
           </section>
         )}
-
-        {!hasLeads && (
-          <p className="mt-24 text-center text-sm text-faint">
-            No leads yet — your first hunt starts above.
-          </p>
-        )}
       </main>
 
       {/* ── quiet footer ── */}
-      <footer className="mx-auto w-full max-w-4xl px-6 pb-8 pt-16">
-        <div className="flex flex-col items-center gap-3 border-t border-edge pt-6 text-[13px] text-faint sm:flex-row sm:justify-between">
-          <span>
-            {(plans ?? [])
-              .map(
-                (p) =>
-                  `${p.name} €${p.price_eur_month} · ${p.monthly_credits.toLocaleString()} cr`,
-              )
-              .join("  —  ")}
-          </span>
-          <span>
-            Made by{" "}
-            <a
-              href="https://nexystech.com"
-              className="t font-credit text-[15px] text-muted hover:text-[#7C3AED]"
-            >
-              NexysTech
-            </a>
-          </span>
-        </div>
+      <footer className="mx-auto w-full max-w-4xl px-6 pb-10 pt-16 text-center">
+        <p className="text-[12.5px] text-faint">
+          {(plans ?? [])
+            .map(
+              (p) =>
+                `${p.name} €${p.price_eur_month} · ${p.monthly_credits.toLocaleString()} cr`,
+            )
+            .join("   —   ")}
+        </p>
       </footer>
     </div>
   );

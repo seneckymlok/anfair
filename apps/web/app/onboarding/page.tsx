@@ -12,7 +12,7 @@ export default function OnboardingPage() {
 
   return (
     <main className="flex min-h-screen flex-col items-center justify-center px-6">
-      <div className="hero-glow w-full max-w-sm text-center">
+      <div className="w-full max-w-sm text-center">
         <div className="flex justify-center">
           <Logo size={36} />
         </div>

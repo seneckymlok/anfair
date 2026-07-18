@@ -61,15 +61,6 @@ body {
     color 150ms ease, opacity 150ms ease, box-shadow 150ms ease;
 }
 
-/* a barely-there warm breath behind the hero — depth without color noise */
-.hero-glow {
-  background: radial-gradient(
-    520px 260px at 50% 30%,
-    rgba(174, 226, 103, 0.055),
-    transparent 70%
-  );
-}
-
 @keyframes rise {
   from { opacity: 0; transform: translateY(6px); }
   to   { opacity: 1; transform: none; }
