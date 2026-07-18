@@ -91,6 +91,7 @@ class OrchestrateResponse(BaseModel):
     jobs_enqueued: dict[str, int]
     jobs_skipped: dict[str, str]
     stopped_early_insufficient_credits: bool
+    targets_skipped_dnc: int = 0
     credit_balance: int
 
 
@@ -148,6 +149,7 @@ async def orchestrate(
     jobs_enqueued: dict[str, int] = {}
     jobs_skipped: dict[str, str] = {}
     stopped_early = False
+    targets_skipped_dnc = 0
 
     # Skip decisions are made once, before spending anything: a scraper must be
     # implemented, and each target must carry the params it needs.
@@ -164,6 +166,16 @@ async def orchestrate(
                    returning id""",
                 target.country, target.ico, target.name or target.ico,
             )
+            # The org's do-not-contact registry is absolute: no lead, no jobs,
+            # no credits spent on a company they've sworn off.
+            dnc = await conn.fetchval(
+                """select 1 from do_not_contact
+                   where org_id = $1 and company_id = $2""",
+                identity.org_id, company_id,
+            )
+            if dnc:
+                targets_skipped_dnc += 1
+                continue
             lead_id = await conn.fetchval(
                 """insert into leads (org_id, company_id, lens_id, status)
                    values ($1, $2, $3, 'new')
@@ -231,6 +243,7 @@ async def orchestrate(
         jobs_enqueued=jobs_enqueued,
         jobs_skipped=jobs_skipped,
         stopped_early_insufficient_credits=stopped_early,
+        targets_skipped_dnc=targets_skipped_dnc,
         credit_balance=balance,
     )
 

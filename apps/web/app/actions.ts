@@ -134,6 +134,69 @@ export async function draftLead(
   return { ok: true, message: "Draft ready.", detail: body };
 }
 
+const LEAD_TRANSITIONS: Record<string, string[]> = {
+  new: ["contacted", "do_not_contact"],
+  queued: ["contacted", "do_not_contact"],
+  needs_manual_review: ["contacted", "do_not_contact"],
+  contacted: ["replied", "lost", "do_not_contact"],
+  replied: ["interested", "lost", "do_not_contact"],
+  interested: ["won", "lost", "do_not_contact"],
+  won: [],
+  lost: ["contacted"],
+  do_not_contact: [],
+};
+
+/** One pipeline step: update the lead, append the immutable event, and mirror
+ * do_not_contact into the org's suppression registry (the dispatcher refuses
+ * DNC companies before spending a single credit). */
+export async function updateLeadStatus(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const leadId = String(formData.get("lead_id") ?? "");
+  const toStatus = String(formData.get("to_status") ?? "");
+  const note = String(formData.get("note") ?? "").trim() || null;
+
+  const supabase = await supabaseServer();
+  const { data: lead } = await supabase
+    .from("leads")
+    .select("id, org_id, company_id, status")
+    .eq("id", leadId)
+    .maybeSingle();
+  if (!lead) return { ok: false, message: "Lead not found." };
+  if (!LEAD_TRANSITIONS[lead.status]?.includes(toStatus))
+    return { ok: false, message: `Can't move ${lead.status} → ${toStatus}.` };
+
+  const { error } = await supabase
+    .from("leads")
+    .update({ status: toStatus, updated_at: new Date().toISOString() })
+    .eq("id", leadId);
+  if (error) return { ok: false, message: error.message };
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  await supabase.from("lead_events").insert({
+    lead_id: leadId,
+    org_id: lead.org_id,
+    actor_user_id: user?.id,
+    from_status: lead.status,
+    to_status: toStatus,
+    note,
+  });
+
+  if (toStatus === "do_not_contact") {
+    await supabase.from("do_not_contact").insert({
+      org_id: lead.org_id,
+      company_id: lead.company_id,
+      reason: note ?? "marked from pipeline",
+    });
+  }
+
+  revalidatePath("/");
+  return { ok: true, message: `Moved to ${toStatus.replaceAll("_", " ")}.` };
+}
+
 export async function signOut() {
   const supabase = await supabaseServer();
   await supabase.auth.signOut();

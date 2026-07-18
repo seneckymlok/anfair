@@ -140,9 +140,10 @@ async def score_lead(lead_id) -> dict | None:
     flag = "HIGH_PRIORITY_WASTE" if score >= lens["priority_threshold"] else None
     await pool.execute(
         """update leads
-           set priority_score = $2, priority_flag = $3, updated_at = now()
+           set priority_score = $2, priority_flag = $3, signals = $4,
+               updated_at = now()
            where id = $1""",
-        lead_id, score, flag,
+        lead_id, score, flag, signals,
     )
     return {"score": score, "flag": flag, "signals": signals}
 
