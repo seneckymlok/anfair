@@ -30,8 +30,10 @@ ANON_KEY = (
 )
 EMAIL, PASSWORD = "pilot@anfair.dev", "pilotpass123"
 
-# Live scrape targets, chosen because their behavior was verified by hand:
-# ESET resolves in RPO; bepon.sk carries both ad tags inline.
+# Live scrape target, chosen because every behavior was verified by hand:
+# ESET resolves in RPO but files PDF-only financials (so financial_growth
+# fails AND refunds, exercising that path inside the full flow); bepon.sk
+# carries both ad tags inline and runs PrestaShop over valid HTTPS.
 TARGETS = [
     {
         "country": "SK",
@@ -73,7 +75,9 @@ async def test_orchestrate_dispatch_and_worker(monkeypatch):
            join auth.users u on u.id = om.user_id where u.email = $1""",
         EMAIL,
     )
-    # Deterministic starting state.
+    # Deterministic starting state: no leftovers from previous runs.
+    await pool.execute("delete from scrape_jobs where org_id = $1", org_id)
+    await pool.execute("delete from leads where org_id = $1", org_id)
     await pool.execute(
         "update internal_wallets set balance_credits = 100 where org_id = $1", org_id
     )
@@ -93,16 +97,18 @@ async def test_orchestrate_dispatch_and_worker(monkeypatch):
     # The Performance & Growth system lens must be the match.
     assert body["lens_name"] == "Performance & Growth"
     assert body["leads_created"] == 1
-    # Implemented scrapers with satisfiable params are enqueued...
-    assert body["jobs_enqueued"] == {"registry_lookup": 1, "ad_pixel_detect": 1}
-    # ...and the unimplemented ones are skipped BEFORE any credit is spent.
-    assert body["jobs_skipped"] == {
-        "financial_growth": "not implemented yet",
-        "tech_failure_grade": "not implemented yet",
+    # All four lens scrapers are implemented and this target satisfies
+    # every param requirement (SK + ico + url), so all four enqueue.
+    assert body["jobs_enqueued"] == {
+        "registry_lookup": 1,
+        "financial_growth": 1,
+        "ad_pixel_detect": 1,
+        "tech_failure_grade": 1,
     }
+    assert body["jobs_skipped"] == {}
     assert body["stopped_early_insufficient_credits"] is False
-    # parse(1) + registry_lookup(1) + ad_pixel_detect(2) = 4
-    assert body["credit_balance"] == start_balance - 4
+    # parse(1) + registry(1) + financial(3) + pixel(2) + tech(5) = 12
+    assert body["credit_balance"] == start_balance - 12
 
     # Drive the worker until the queue drains (live scrapes, allow a few polls).
     for _ in range(10):
@@ -134,10 +140,112 @@ async def test_orchestrate_dispatch_and_worker(monkeypatch):
     assert "meta" in pix["result"]["ad_platforms_detected"]
     assert pix["result"]["google_ads_conversion_id"] == "AW-11406868611"
 
-    # Successful jobs keep their charge: balance is unchanged after the run.
+    # ESET's financials are PDF-only filings — this job MUST fail and refund.
+    fin = jobs["financial_growth"]
+    assert fin["status"] == "failed"
+    assert "PDF-only" in fin["error"]
+
+    tech = jobs["tech_failure_grade"]
+    assert tech["status"] == "succeeded", tech["error"]
+    assert tech["result"]["https_enabled"] is True
+    assert tech["result"]["mobile_lighthouse_score"] is None  # no PSI key here
+    assert "PrestaShop" in tech["result"]["tech_stack"]
+
+    # Successful jobs keep their charge; the failed financial job refunds 3.
     final_balance = await pool.fetchval(
         "select balance_credits from internal_wallets where org_id = $1", org_id
     )
-    assert final_balance == start_balance - 4
+    assert final_balance == start_balance - 12 + 3
+
+    # Scoring ran automatically when the last job finished. With real data:
+    # ad_spend passes (35); financial fails (no growth data); tech_failure
+    # fails (https fine, no lighthouse score, no stale copyright) -> 35, no flag.
+    lead = await pool.fetchrow(
+        "select priority_score, priority_flag from leads where org_id = $1", org_id
+    )
+    assert lead["priority_score"] == 35
+    assert lead["priority_flag"] is None
+
+    await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_scoring_flags_full_pass_lead():
+    """Prove the HIGH_PRIORITY_WASTE flag path with a synthetic lead whose
+    jobs carry results shaped exactly like the live scrapers produce them.
+    (Real targets can't guarantee all three signals at once.)"""
+    from app.scoring import score_lead
+
+    pool = await get_pool()
+    org_id = await pool.fetchval(
+        """select om.org_id from organization_members om
+           join auth.users u on u.id = om.user_id where u.email = $1""",
+        EMAIL,
+    )
+    lens_id = await pool.fetchval(
+        "select id from lenses where org_id is null and name = 'Performance & Growth'"
+    )
+    company_id = await pool.fetchval(
+        """insert into companies (country, ico, name, source)
+           values ('SK', '99999901', 'Synthetic Full Pass s.r.o.', 'test')
+           on conflict (country, ico) do update set updated_at = now()
+           returning id"""
+    )
+    lead_id = await pool.fetchval(
+        """insert into leads (org_id, company_id, lens_id, status)
+           values ($1, $2, $3, 'new')
+           on conflict (org_id, company_id, lens_id) do update set updated_at = now()
+           returning id""",
+        org_id, company_id, lens_id,
+    )
+    await pool.execute("delete from scrape_jobs where lead_id = $1", lead_id)
+    for key, result in {
+        "registry_lookup": {
+            "legal_form": "Spoločnosť s ručením obmedzeným", "active": True,
+        },
+        "financial_growth": {
+            "revenue_current_year": 900000, "revenue_previous_year": 600000,
+            "revenue_growth_pct": 50.0, "period": "2025-01..2025-12",
+        },
+        "ad_pixel_detect": {
+            "ad_platforms_detected": ["google_ads"],
+            "google_ads_conversion_id": "AW-123456789", "meta_pixel_id": None,
+        },
+        "tech_failure_grade": {
+            "mobile_lighthouse_score": 31, "https_enabled": True,
+            "footer_copyright_year": None, "tech_stack": ["WordPress"],
+        },
+    }.items():
+        await pool.execute(
+            """insert into scrape_jobs
+                 (org_id, lead_id, scraper_key, params, status, result,
+                  credits_deducted, finished_at)
+               values ($1, $2, $3, '{}', 'succeeded', $4, true, now())""",
+            org_id, lead_id, key, result,
+        )
+
+    outcome = await score_lead(lead_id)
+    assert outcome == {
+        "score": 100,
+        "flag": "HIGH_PRIORITY_WASTE",
+        "signals": {"financial_growth": True, "ad_spend": True, "tech_failure": True},
+    }
+
+    lead = await pool.fetchrow(
+        "select priority_score, priority_flag from leads where id = $1", lead_id
+    )
+    assert lead["priority_score"] == 100
+    assert lead["priority_flag"] == "HIGH_PRIORITY_WASTE"
+
+    # Stale financials must break the financial signal even with high growth.
+    await pool.execute(
+        """update scrape_jobs set result = jsonb_set(result, '{period}', '"2014-01..2014-12"')
+           where lead_id = $1 and scraper_key = 'financial_growth'""",
+        lead_id,
+    )
+    outcome = await score_lead(lead_id)
+    assert outcome["signals"]["financial_growth"] is False
+    assert outcome["score"] == 60
+    assert outcome["flag"] is None
 
     await close_pool()

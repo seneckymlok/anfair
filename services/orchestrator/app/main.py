@@ -179,16 +179,19 @@ async def orchestrate(
             for key in lens["scraper_keys"]:
                 if key in jobs_skipped:
                     continue
-                if key == "ad_pixel_detect" and not target.url:
+                if key in ("ad_pixel_detect", "tech_failure_grade") and not target.url:
                     jobs_skipped.setdefault(key, "target has no url")
+                    continue
+                if key == "financial_growth" and target.country != "SK":
+                    jobs_skipped.setdefault(
+                        key, "SK only (CZ has no free structured financials)"
+                    )
                     continue
 
                 params = (
                     {"country": target.country, "ico": target.ico}
-                    if key == "registry_lookup"
+                    if key in ("registry_lookup", "financial_growth")
                     else {"url": target.url}
-                    if key == "ad_pixel_detect"
-                    else {}
                 )
 
                 job_id = await conn.fetchval(

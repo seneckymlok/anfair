@@ -16,7 +16,7 @@ import logging
 
 from jsonschema import ValidationError, validate
 
-from . import credits
+from . import credits, scoring
 from .config import get_settings
 from .db import get_pool
 from .scrapers import SCRAPERS
@@ -65,6 +65,19 @@ async def _refund_if_paid(job) -> None:
 
 
 async def run_job(job) -> None:
+    """Execute one claimed job, then rescore its lead once no sibling jobs
+    remain queued/running — scoring uses whatever succeeded, so it runs after
+    failures too."""
+    try:
+        await _execute_job(job)
+    finally:
+        try:
+            await scoring.score_if_complete(job["lead_id"])
+        except Exception:
+            log.exception("scoring failed for lead %s", job["lead_id"])
+
+
+async def _execute_job(job) -> None:
     key = job["scraper_key"]
     scraper = SCRAPERS.get(key)
     if scraper is None:

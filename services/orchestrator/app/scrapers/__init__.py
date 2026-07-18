@@ -8,14 +8,15 @@ output_schema — the worker enforces that, not the scraper.
 from collections.abc import Awaitable, Callable
 
 from .ad_pixel import ad_pixel_detect
+from .financial_growth import financial_growth
 from .registry_lookup import registry_lookup
+from .tech_failure import tech_failure_grade
 
 Scraper = Callable[[dict], Awaitable[dict]]
 
 SCRAPERS: dict[str, Scraper] = {
     "registry_lookup": registry_lookup,
     "ad_pixel_detect": ad_pixel_detect,
-    # financial_growth and tech_failure_grade are registered in the database
-    # catalog but not implemented yet; the worker fails their jobs cleanly
-    # (with a credit refund) rather than pretending.
+    "financial_growth": financial_growth,
+    "tech_failure_grade": tech_failure_grade,
 }

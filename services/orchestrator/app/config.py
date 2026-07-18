@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://postgres:postgres@127.0.0.1:54332/postgres"
     supabase_url: str = "http://127.0.0.1:54331"
     anthropic_api_key: str | None = None
+    # Google PageSpeed Insights key (free); without it tech_failure_grade
+    # returns a null mobile_lighthouse_score with a recorded reason.
+    psi_api_key: str | None = None
 
     # Worker tuning. Small on purpose; this queue is polled, not evented.
     worker_poll_interval_seconds: float = 2.0
