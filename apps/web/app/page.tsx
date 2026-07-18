@@ -6,7 +6,7 @@ import { LeadRow, type Lead } from "@/components/LeadRow";
 
 export const dynamic = "force-dynamic";
 
-export default async function Dashboard() {
+export default async function Home() {
   const supabase = await supabaseServer();
 
   const { data: membership } = await supabase
@@ -45,103 +45,91 @@ export default async function Dashboard() {
     ]);
 
   const balance = wallet?.balance_credits ?? 0;
+  const hasLeads = (leads ?? []).length > 0;
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-6 pb-24">
-      <header className="flex items-baseline justify-between border-b border-line py-5">
-        <div className="flex items-baseline gap-4">
-          <span className="font-mono text-sm font-semibold uppercase tracking-[0.3em] text-acid">
-            Anfair
-          </span>
-          <span className="text-sm text-muted">{orgName}</span>
-        </div>
-        <div className="flex items-center gap-6">
-          <span className="font-mono text-sm">
-            <span className="text-muted">credits </span>
-            <span className={balance === 0 ? "text-danger" : "text-acid"}>
-              {balance}
-            </span>
+    <div className="flex min-h-screen flex-col">
+      {/* ── recessive top bar ── */}
+      <header className="mx-auto flex w-full max-w-4xl items-center justify-between px-6 py-5">
+        <span className="text-[15px] font-semibold tracking-tight">
+          Anfair
+        </span>
+        <div className="flex items-center gap-5 text-sm">
+          <span className="hidden text-faint sm:inline">{orgName}</span>
+          <span className="t flex items-center gap-2 rounded-full border border-edge px-3 py-1.5 text-[13px] text-muted">
+            <span
+              className={`inline-block h-1.5 w-1.5 rounded-full ${balance === 0 ? "bg-danger" : "bg-amber"}`}
+            />
+            {balance.toLocaleString()} credits
           </span>
           <form action={signOut}>
-            <button className="font-mono text-xs text-muted hover:text-ink">
-              sign out
+            <button className="t text-[13px] text-faint hover:text-ink">
+              Sign out
             </button>
           </form>
         </div>
       </header>
 
-      <section className="mt-10 grid gap-10 lg:grid-cols-[1fr_260px]">
-        <div>
-          <h1 className="text-2xl font-extrabold tracking-tight">
-            Run a hunt.
+      <main className="mx-auto w-full max-w-4xl flex-1 px-6">
+        {/* ── the question ── */}
+        <section
+          className={`flex flex-col items-center text-center ${hasLeads ? "pt-14" : "pt-[16vh]"}`}
+        >
+          <h1 className="font-serif text-[2.6rem] leading-tight tracking-tight text-ink">
+            Who are we <em className="text-amber-strong">hunting</em> today?
           </h1>
-          <p className="mt-1 text-sm text-muted">
-            Describe what you&apos;re after; paste targets one per line as{" "}
-            <code className="font-mono text-xs text-ink">
-              COUNTRY;IČO;URL;NAME
-            </code>
-            . The engine runs only the scrapers your Lens needs.
+          <p className="mt-3 max-w-md text-[15px] leading-relaxed text-muted">
+            Every fact is pulled from official registries and live websites.
+            Nothing is invented — that&apos;s the whole point.
           </p>
           <HuntForm />
-        </div>
+        </section>
 
-        <aside className="border border-line bg-panel p-5">
-          <p className="font-mono text-xs uppercase tracking-widest text-muted">
-            Plans
-          </p>
-          <ul className="mt-4 space-y-4">
-            {(plans ?? []).map((p) => (
-              <li key={p.name} className="flex items-baseline justify-between">
-                <div>
-                  <p className="text-sm font-bold">{p.name}</p>
-                  <p className="font-mono text-xs text-muted">
-                    {p.monthly_credits.toLocaleString()} cr / mo
-                  </p>
-                </div>
-                <p className="font-mono text-sm text-acid">
-                  €{p.price_eur_month}
-                </p>
-              </li>
-            ))}
-          </ul>
-          <p className="mt-5 border-t border-line pt-4 font-mono text-[11px] leading-relaxed text-muted">
-            Billing goes live with Stripe. Month 1 runs on concierge onboarding
-            — ask us for a free sample list.
-          </p>
-        </aside>
-      </section>
-
-      <section className="mt-14">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-lg font-extrabold tracking-tight">Leads</h2>
-          <p className="font-mono text-xs text-muted">
-            sorted by priority score
-          </p>
-        </div>
-
-        {(leads ?? []).length === 0 ? (
-          <p className="mt-6 border border-dashed border-line p-10 text-center font-mono text-sm text-muted">
-            No leads yet — run your first hunt above.
-          </p>
-        ) : (
-          <ul className="mt-4 divide-y divide-line border border-line">
-            {(leads as unknown as Lead[]).map((lead) => (
-              <LeadRow key={lead.id} lead={lead} />
-            ))}
-          </ul>
+        {/* ── results ── */}
+        {hasLeads && (
+          <section className="mt-20 pb-8">
+            <div className="mb-4 flex items-baseline justify-between px-1">
+              <h2 className="font-serif text-2xl text-ink">Your leads</h2>
+              <span className="text-[13px] text-faint">
+                ranked by priority
+              </span>
+            </div>
+            <ul className="space-y-3">
+              {(leads as unknown as Lead[]).map((lead) => (
+                <LeadRow key={lead.id} lead={lead} />
+              ))}
+            </ul>
+          </section>
         )}
-      </section>
 
-      <footer className="mt-24 border-t border-line pt-6 pb-2 text-center">
-        <p className="font-mono text-xs text-muted">
-          Made by{" "}
-          <a
-            href="https://nexystech.com"
-            className="font-serif text-sm text-ink transition-colors hover:text-[#7C3AED]"
-          >
-            NexysTech
-          </a>
-        </p>
+        {!hasLeads && (
+          <p className="mt-24 text-center text-sm text-faint">
+            No leads yet — your first hunt starts above.
+          </p>
+        )}
+      </main>
+
+      {/* ── quiet footer ── */}
+      <footer className="mx-auto w-full max-w-4xl px-6 pb-8 pt-16">
+        <div className="flex flex-col items-center gap-3 border-t border-edge pt-6 text-[13px] text-faint sm:flex-row sm:justify-between">
+          <span>
+            {(plans ?? [])
+              .map(
+                (p) =>
+                  `${p.name} €${p.price_eur_month} · ${p.monthly_credits.toLocaleString()} cr`,
+              )
+              .join("  —  ")}
+          </span>
+          <span>
+            Made by{" "}
+            <a
+              href="https://nexystech.com"
+              className="t font-credit text-[15px] text-muted hover:text-[#7C3AED]"
+            >
+              NexysTech
+            </a>
+          </span>
+        </div>
       </footer>
     </div>
   );

@@ -1,32 +1,43 @@
 @import "tailwindcss";
 
+/* ── ANFAIR · assistant-dark ─────────────────────────────────
+   Trust grammar borrowed from the tools people already trust:
+   one centered question, recessive chrome, soft geometry,
+   hierarchy by type and space — never by boxes. One warm
+   accent (burnished amber = found value); red only for waste. */
+
 :root {
-  --bg: #0b0d0a;
-  --panel: #12150f;
-  --panel-2: #171b13;
-  --line: #262b1f;
-  --text: #e9ecdf;
-  --muted: #8b9180;
-  --acid: #b4f461;
-  --acid-dim: #7fae44;
-  --danger: #f4756a;
-  --warn: #e8c268;
+  --bg: #181614;         /* warm near-black, not blue-black */
+  --surface: #201d1a;    /* cards */
+  --surface-2: #282420;  /* elevated / hover */
+  --border: #322d27;     /* subtle strokes */
+  --border-2: #453e35;   /* focused strokes */
+  --text: #ece9e2;
+  --muted: #a09a8e;
+  --faint: #6d675d;
+  --amber: #d6a054;      /* the one accent */
+  --amber-strong: #e4b672;
+  --green: #7fae7a;      /* validated / verified only */
+  --red: #e05252;        /* waste / errors only */
 }
 
 @theme inline {
   --color-bg: var(--bg);
-  --color-panel: var(--panel);
-  --color-panel-2: var(--panel-2);
-  --color-line: var(--line);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-edge: var(--border);
+  --color-edge-2: var(--border-2);
   --color-ink: var(--text);
   --color-muted: var(--muted);
-  --color-acid: var(--acid);
-  --color-acid-dim: var(--acid-dim);
-  --color-danger: var(--danger);
-  --color-warn: var(--warn);
-  --font-sans: var(--font-archivo);
+  --color-faint: var(--faint);
+  --color-amber: var(--amber);
+  --color-amber-strong: var(--amber-strong);
+  --color-verify: var(--green);
+  --color-danger: var(--red);
+  --font-sans: var(--font-figtree);
+  --font-serif: var(--font-newsreader);
   --font-mono: var(--font-plex-mono);
-  --font-serif: var(--font-instrument);
+  --font-credit: var(--font-instrument);
 }
 
 html {
@@ -35,18 +46,27 @@ html {
 }
 
 body {
-  font-family: var(--font-archivo), sans-serif;
+  font-family: var(--font-figtree), system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 ::selection {
-  background: var(--acid);
-  color: #0b0d0a;
+  background: var(--amber);
+  color: #181614;
 }
 
+/* calm motion: one speed, one curve, used sparingly */
+.t {
+  transition: background-color 150ms ease, border-color 150ms ease,
+    color 150ms ease, opacity 150ms ease;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+.rise { animation: rise 300ms ease both; }
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
+  .rise { animation: none; }
 }

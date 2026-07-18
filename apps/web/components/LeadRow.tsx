@@ -29,50 +29,57 @@ export function LeadRow({ lead }: { lead: Lead }) {
   const latestDraft = [...(lead.drafts ?? [])].sort(
     (a, b) => +new Date(b.created_at) - +new Date(a.created_at),
   )[0];
-
-  const scoreTone =
-    lead.priority_flag != null
-      ? "text-acid"
-      : lead.priority_score > 0
-        ? "text-warn"
-        : "text-muted";
+  const isFallback = latestDraft?.model === "template_fallback";
+  const flagged = lead.priority_flag != null;
 
   return (
-    <li className="bg-panel transition-colors hover:bg-panel-2">
-      <div className="flex items-center gap-4 px-5 py-4">
-        <span
-          className={`w-12 shrink-0 text-right font-mono text-xl font-semibold ${scoreTone}`}
-        >
-          {lead.priority_score}
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-bold">
-            {lead.companies?.name ?? "—"}
+    <li className="t rise rounded-2xl border border-edge bg-surface hover:border-edge-2">
+      <div className="flex items-center gap-5 px-5 py-4">
+        {/* score — the number carries the weight, quietly */}
+        <div className="w-12 shrink-0 text-center">
+          <p
+            className={`text-[26px] font-semibold tabular-nums leading-none ${
+              flagged ? "text-amber-strong" : "text-muted"
+            }`}
+          >
+            {lead.priority_score}
           </p>
-          <p className="font-mono text-xs text-muted">
-            {lead.companies?.country} · IČO {lead.companies?.ico} ·{" "}
-            {lead.status}
+          <p className="mt-1 text-[10px] uppercase tracking-wide text-faint">
+            score
           </p>
         </div>
-        {lead.priority_flag && (
-          <span className="hidden shrink-0 border border-acid px-2 py-1 font-mono text-[10px] uppercase tracking-widest text-acid sm:inline">
-            {lead.priority_flag.replaceAll("_", " ")}
+
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] font-semibold">
+            {lead.companies?.name ?? "—"}
+          </p>
+          <p className="mt-0.5 text-[13px] text-faint">
+            {lead.companies?.country} · IČO {lead.companies?.ico} ·{" "}
+            {lead.status.replaceAll("_", " ")}
+          </p>
+        </div>
+
+        {flagged && (
+          <span className="hidden shrink-0 rounded-full bg-danger/10 px-3 py-1 text-[12px] font-medium text-danger sm:inline">
+            {lead.priority_flag!.replaceAll("_", " ").toLowerCase()}
           </span>
         )}
-        <form action={action}>
+
+        <form action={action} className="shrink-0">
           <input type="hidden" name="lead_id" value={lead.id} />
           <button
             disabled={pending}
-            className="shrink-0 border border-line px-3 py-2 font-mono text-xs uppercase tracking-widest text-ink transition-colors hover:border-acid hover:text-acid disabled:opacity-40"
+            className="t rounded-full border border-edge px-4 py-2 text-[13px] font-medium text-muted hover:border-edge-2 hover:text-ink disabled:opacity-40"
           >
             {pending ? "Drafting…" : latestDraft ? "Redraft" : "Draft"}
           </button>
         </form>
+
         {latestDraft && (
           <button
             onClick={() => setOpen(!open)}
-            className="shrink-0 font-mono text-xs text-muted hover:text-acid"
             aria-expanded={open}
+            className="t shrink-0 text-[13px] text-faint hover:text-ink"
           >
             {open ? "hide" : "view draft"}
           </button>
@@ -80,19 +87,30 @@ export function LeadRow({ lead }: { lead: Lead }) {
       </div>
 
       {state && !state.ok && (
-        <p className="px-5 pb-3 font-mono text-xs text-danger" role="alert">
+        <p className="px-5 pb-4 text-[13px] text-danger" role="alert">
           {state.message}
         </p>
       )}
 
       {open && latestDraft && (
-        <div className="border-t border-line px-5 py-4">
-          <p className="font-mono text-[10px] uppercase tracking-widest text-muted">
-            {latestDraft.model === "template_fallback"
-              ? "template fallback — needs manual review"
-              : `drafted by ${latestDraft.model} · attempt ${latestDraft.attempt_number} · validated`}
-          </p>
-          <pre className="mt-3 whitespace-pre-wrap font-mono text-xs leading-relaxed text-ink">
+        <div className="rise border-t border-edge px-5 py-4">
+          <div className="mb-3 flex items-center gap-2 text-[12px]">
+            {isFallback ? (
+              <span className="rounded-full bg-danger/10 px-2.5 py-0.5 font-medium text-danger">
+                needs manual review
+              </span>
+            ) : (
+              <span className="rounded-full bg-verify/10 px-2.5 py-0.5 font-medium text-verify">
+                ✓ validated against facts
+              </span>
+            )}
+            <span className="text-faint">
+              {isFallback
+                ? "composed from verified facts only"
+                : `${latestDraft.model} · attempt ${latestDraft.attempt_number}`}
+            </span>
+          </div>
+          <pre className="max-w-2xl whitespace-pre-wrap font-sans text-[14px] leading-relaxed text-ink/90">
             {latestDraft.draft_text}
           </pre>
         </div>

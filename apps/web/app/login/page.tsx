@@ -31,29 +31,25 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center px-6">
-      <div className="w-full max-w-sm">
-        <p className="font-mono text-xs uppercase tracking-[0.3em] text-acid">
-          Anfair
-        </p>
-        <h1 className="mt-3 text-4xl font-extrabold tracking-tight">
-          The unfair
-          <br />
-          advantage.
+    <main className="flex min-h-screen flex-col items-center justify-center px-6">
+      <div className="w-full max-w-sm text-center">
+        <p className="text-[15px] font-semibold tracking-tight">Anfair</p>
+        <h1 className="mt-6 font-serif text-4xl leading-tight tracking-tight">
+          The <em className="text-amber-strong">unfair</em> advantage.
         </h1>
-        <p className="mt-2 text-sm text-muted">
-          Registry-verified leads. Ad-waste signals. Outreach that can&apos;t
+        <p className="mx-auto mt-3 max-w-xs text-[14px] leading-relaxed text-muted">
+          Verified registry facts. Detected ad waste. Outreach that cannot
           hallucinate.
         </p>
 
-        <form onSubmit={submit} className="mt-10 space-y-3">
+        <form onSubmit={submit} className="mt-10 space-y-3 text-left">
           <input
             type="email"
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@agency.sk"
-            className="w-full border border-line bg-panel px-4 py-3 font-mono text-sm outline-none transition-colors focus:border-acid"
+            className="t w-full rounded-xl border border-edge bg-surface px-4 py-3 text-[14px] outline-none placeholder:text-faint focus:border-edge-2"
           />
           <input
             type="password"
@@ -62,17 +58,17 @@ export default function LoginPage() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="password"
-            className="w-full border border-line bg-panel px-4 py-3 font-mono text-sm outline-none transition-colors focus:border-acid"
+            className="t w-full rounded-xl border border-edge bg-surface px-4 py-3 text-[14px] outline-none placeholder:text-faint focus:border-edge-2"
           />
           {error && (
-            <p className="font-mono text-xs text-danger" role="alert">
+            <p className="rise px-1 text-[13px] text-danger" role="alert">
               {error}
             </p>
           )}
           <button
             type="submit"
             disabled={busy}
-            className="w-full bg-acid px-4 py-3 text-sm font-bold uppercase tracking-widest text-black transition-opacity hover:opacity-85 disabled:opacity-40"
+            className="t w-full rounded-xl bg-amber px-4 py-3 text-[14px] font-semibold text-[#181614] hover:bg-amber-strong disabled:opacity-40"
           >
             {busy ? "…" : mode === "signin" ? "Sign in" : "Create account"}
           </button>
@@ -80,7 +76,7 @@ export default function LoginPage() {
 
         <button
           onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
-          className="mt-6 font-mono text-xs text-muted underline-offset-4 hover:text-acid hover:underline"
+          className="t mt-6 text-[13px] text-faint hover:text-ink"
         >
           {mode === "signin"
             ? "New here? Create an account"

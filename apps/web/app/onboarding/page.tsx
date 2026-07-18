@@ -10,36 +10,34 @@ export default function OnboardingPage() {
   );
 
   return (
-    <main className="flex min-h-screen items-center justify-center px-6">
-      <div className="w-full max-w-sm">
-        <p className="font-mono text-xs uppercase tracking-[0.3em] text-acid">
-          Step 1 of 1
-        </p>
-        <h1 className="mt-3 text-3xl font-extrabold tracking-tight">
+    <main className="flex min-h-screen flex-col items-center justify-center px-6">
+      <div className="w-full max-w-sm text-center">
+        <p className="text-[15px] font-semibold tracking-tight">Anfair</p>
+        <h1 className="mt-6 font-serif text-4xl leading-tight tracking-tight">
           Name your agency.
         </h1>
-        <p className="mt-2 text-sm text-muted">
-          This creates your organization and its credit wallet. You can invite
-          teammates later.
+        <p className="mx-auto mt-3 max-w-xs text-[14px] leading-relaxed text-muted">
+          This creates your organization and its credit wallet. Teammates can
+          join later.
         </p>
 
-        <form action={action} className="mt-8 space-y-3">
+        <form action={action} className="mt-10 space-y-3 text-left">
           <input
             name="name"
             required
             minLength={2}
-            placeholder="e.g. Growth Partners s.r.o."
-            className="w-full border border-line bg-panel px-4 py-3 font-mono text-sm outline-none transition-colors focus:border-acid"
+            placeholder="Growth Partners s.r.o."
+            className="t w-full rounded-xl border border-edge bg-surface px-4 py-3 text-[14px] outline-none placeholder:text-faint focus:border-edge-2"
           />
           {state && !state.ok && (
-            <p className="font-mono text-xs text-danger" role="alert">
+            <p className="rise px-1 text-[13px] text-danger" role="alert">
               {state.message}
             </p>
           )}
           <button
             type="submit"
             disabled={pending}
-            className="w-full bg-acid px-4 py-3 text-sm font-bold uppercase tracking-widest text-black transition-opacity hover:opacity-85 disabled:opacity-40"
+            className="t w-full rounded-xl bg-amber px-4 py-3 text-[14px] font-semibold text-[#181614] hover:bg-amber-strong disabled:opacity-40"
           >
             {pending ? "…" : "Create organization"}
           </button>
