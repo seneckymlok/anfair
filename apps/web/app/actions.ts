@@ -197,6 +197,55 @@ export async function updateLeadStatus(
   return { ok: true, message: `Moved to ${toStatus.replaceAll("_", " ")}.` };
 }
 
+/** SOURCE gear, user-facing half: Anfair proposes its own targets from the
+ * ingested registry pool — fresh SK companies the org has never touched. */
+export async function proposeTargets(
+  _prev: ActionState | null,
+  _formData: FormData,
+): Promise<ActionState> {
+  const supabase = await supabaseServer();
+  const { data: membership } = await supabase
+    .from("organization_members")
+    .select("org_id")
+    .limit(1)
+    .maybeSingle();
+  if (!membership) return { ok: false, message: "No organization." };
+
+  const [{ data: leadCompanies }, { data: dncCompanies }] = await Promise.all([
+    supabase.from("leads").select("company_id").eq("org_id", membership.org_id),
+    supabase
+      .from("do_not_contact")
+      .select("company_id")
+      .eq("org_id", membership.org_id),
+  ]);
+  const exclude = new Set(
+    [...(leadCompanies ?? []), ...(dncCompanies ?? [])].map(
+      (r) => r.company_id,
+    ),
+  );
+
+  const { data: pool } = await supabase
+    .from("companies")
+    .select("id, ico, name")
+    .eq("source", "registeruz_ingest")
+    .eq("country", "SK")
+    .order("updated_at", { ascending: false })
+    .limit(50);
+
+  const fresh = (pool ?? []).filter((c) => !exclude.has(c.id)).slice(0, 10);
+  if (fresh.length === 0)
+    return {
+      ok: false,
+      message: "The pool has nothing new for you yet — the ingest is still growing.",
+    };
+
+  return {
+    ok: true,
+    message: `Proposed ${fresh.length} companies you've never touched.`,
+    detail: fresh.map((c) => `SK;${c.ico};;${c.name}`).join("\n"),
+  };
+}
+
 export async function signOut() {
   const supabase = await supabaseServer();
   await supabase.auth.signOut();

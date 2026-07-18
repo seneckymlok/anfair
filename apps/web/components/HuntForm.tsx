@@ -1,7 +1,7 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { runHunt, type ActionState } from "@/app/actions";
+import { useActionState, useEffect, useState } from "react";
+import { proposeTargets, runHunt, type ActionState } from "@/app/actions";
 
 export function HuntForm() {
   const [state, action, pending] = useActionState<ActionState | null, FormData>(
@@ -9,6 +9,18 @@ export function HuntForm() {
     null,
   );
   const [showTargets, setShowTargets] = useState(true);
+  const [targetsText, setTargetsText] = useState("");
+  const [proposeState, proposeAction, proposing] = useActionState<
+    ActionState | null,
+    FormData
+  >(proposeTargets, null);
+
+  useEffect(() => {
+    if (proposeState?.ok && typeof proposeState.detail === "string") {
+      setTargetsText(proposeState.detail);
+      setShowTargets(true);
+    }
+  }, [proposeState]);
 
   return (
     <form action={action} className="mt-10 w-full max-w-2xl text-left">
@@ -53,9 +65,23 @@ export function HuntForm() {
               name="targets"
               required
               rows={3}
+              value={targetsText}
+              onChange={(e) => setTargetsText(e.target.value)}
               placeholder={"SK;46706305;https://www.dedoles.sk;Dedoles\nSK;31333532;https://www.eset.sk;ESET"}
               className="w-full resize-none bg-transparent font-mono text-[12.5px] leading-relaxed outline-none placeholder:text-faint"
             />
+            <button
+              type="button"
+              formNoValidate
+              onClick={() => {
+                const fd = new FormData();
+                proposeAction(fd);
+              }}
+              disabled={proposing}
+              className="t mt-1 rounded-full text-[12px] text-lime-strong hover:text-lime disabled:opacity-40"
+            >
+              {proposing ? "Searching the registry…" : "✦ Let Anfair propose targets"}
+            </button>
           </div>
         )}
       </div>

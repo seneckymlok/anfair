@@ -1,0 +1,105 @@
+"""SOURCE gear: capped registeruz.sk ingest -> the companies pool.
+
+Enumerates accounting units via uctovne-jednotky paging (pokracovat-za-id
+cursor, persisted in sourcing_state), pulls each unit's detail, keeps active
+s.r.o./a.s. entities (pravnaForma 112/121) with an ICO and name, and upserts
+them as companies rows tagged source='registeruz_ingest'. Those rows are what
+"propose targets" draws from — Anfair bringing its own targets instead of
+waiting for pasted ones.
+
+Politeness matches financial_growth: 4 concurrent requests, connect retries.
+
+Run:  ./.venv/bin/python -m app.sourcing [unit_count]
+"""
+
+import asyncio
+import sys
+
+import httpx
+
+from .db import close_pool, get_pool
+
+CRUZ = "https://www.registeruz.sk/cruz-public/api"
+CURSOR_KEY = "registeruz_units"
+_KEEP_FORMS = {"112", "121"}  # s.r.o., a.s. — the shell-company filter
+
+
+async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
+    resp = await client.get(f"{CRUZ}/{path}", params=params)
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def ingest(unit_count: int = 200) -> dict:
+    pool = await get_pool()
+    last_id = await pool.fetchval(
+        """insert into sourcing_state (key) values ($1)
+           on conflict (key) do update set key = excluded.key
+           returning last_id""",
+        CURSOR_KEY,
+    )
+
+    transport = httpx.AsyncHTTPTransport(retries=2)
+    limits = httpx.Limits(max_connections=4)
+    seen = kept = 0
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(20.0), transport=transport, limits=limits
+    ) as client:
+        while seen < unit_count:
+            page = await _get(
+                client, "uctovne-jednotky",
+                **{"zmenene-od": "2000-01-01", "max-zaznamov": 100,
+                   "pokracovat-za-id": last_id},
+            )
+            ids = page.get("id") or []
+            if not ids:
+                break
+
+            details = await asyncio.gather(
+                *(_get(client, "uctovna-jednotka", id=uid) for uid in ids),
+                return_exceptions=True,
+            )
+            for detail in details:
+                if isinstance(detail, Exception):
+                    continue
+                seen += 1
+                if (
+                    detail.get("pravnaForma") in _KEEP_FORMS
+                    and detail.get("ico")
+                    and detail.get("nazovUJ")
+                ):
+                    await pool.execute(
+                        """insert into companies
+                             (country, ico, name, nace_code, region, source)
+                           values ('SK', $1, $2, $3, $4, 'registeruz_ingest')
+                           on conflict (country, ico) do update
+                             set name = excluded.name,
+                                 nace_code = excluded.nace_code,
+                                 region = excluded.region,
+                                 updated_at = now()""",
+                        detail["ico"], detail["nazovUJ"],
+                        detail.get("skNace"), detail.get("kraj"),
+                    )
+                    kept += 1
+
+            last_id = ids[-1]
+            await pool.execute(
+                """update sourcing_state
+                   set last_id = $2, updated_at = now() where key = $1""",
+                CURSOR_KEY, last_id,
+            )
+            if not page.get("existujeDalsieId"):
+                break
+
+    return {"units_seen": seen, "companies_kept": kept, "cursor": last_id}
+
+
+if __name__ == "__main__":
+    count = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+
+    async def main():
+        result = await ingest(count)
+        print(result)
+        await close_pool()
+
+    asyncio.run(main())
