@@ -1,0 +1,231 @@
+"""Anfair orchestrator service.
+
+Routes:
+  GET  /health                liveness + db check, no auth
+  GET  /me                    verified identity + wallet balance
+  POST /orchestrate           prompt -> LensRequest -> lens -> leads + paid jobs
+
+The job worker runs in-process (a background task started on lifespan) so local
+development needs exactly one command. A dedicated worker deployment can later
+run `python -m app.worker_main` with the API's worker disabled via
+ANFAIR_RUN_WORKER=0; nothing about the queue changes.
+"""
+
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from . import credits, worker
+from .agent import AgentNotConfigured, LensRequest, resolve_lens_request
+from .auth import Identity, get_identity
+from .credits import require_credits
+from .db import close_pool, get_pool
+from .scrapers import SCRAPERS
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("anfair.api")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await get_pool()
+    worker_task: asyncio.Task | None = None
+    if os.environ.get("ANFAIR_RUN_WORKER", "1") != "0":
+        worker_task = asyncio.create_task(worker.run_forever())
+    yield
+    if worker_task is not None:
+        worker_task.cancel()
+    await close_pool()
+
+
+app = FastAPI(title="Anfair Orchestrator", lifespan=lifespan)
+
+
+@app.get("/health")
+async def health():
+    pool = await get_pool()
+    ok = await pool.fetchval("select 1")
+    return {"status": "ok" if ok == 1 else "degraded"}
+
+
+@app.get("/me")
+async def me(identity: Identity = Depends(get_identity)):
+    pool = await get_pool()
+    balance = await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1",
+        identity.org_id,
+    )
+    return {
+        "user_id": str(identity.user_id),
+        "org_id": str(identity.org_id),
+        "role": identity.role,
+        "credit_balance": balance,
+    }
+
+
+class Target(BaseModel):
+    country: str = Field(pattern="^(SK|CZ)$")
+    ico: str = Field(min_length=6, max_length=10)
+    name: str | None = None
+    url: str | None = None
+
+
+class OrchestrateRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=2000)
+    # v1: explicit targets. Bulk selection out of `companies` arrives with the
+    # registry ingest; the pipeline downstream of this list is identical.
+    targets: list[Target] = Field(min_length=1, max_length=100)
+
+
+class OrchestrateResponse(BaseModel):
+    lens_request: LensRequest
+    lens_id: str
+    lens_name: str
+    leads_created: int
+    jobs_enqueued: dict[str, int]
+    jobs_skipped: dict[str, str]
+    stopped_early_insufficient_credits: bool
+    credit_balance: int
+
+
+async def _match_lens(org_id: UUID, request: LensRequest):
+    """Best lens for the resolved persona: the org's own custom lens first,
+    then a system lens (org_id null). No fuzzy fallback — an unmatched persona
+    is a 422, not a silent guess."""
+    pool = await get_pool()
+    row = await pool.fetchrow(
+        """select id, name, scraper_keys from lenses
+           where persona = $1 and (org_id = $2 or org_id is null)
+           order by org_id nulls last
+           limit 1""",
+        request.persona, org_id,
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "no_lens_for_persona",
+                "persona": request.persona,
+                "message": "No Lens exists for this persona yet.",
+            },
+        )
+    return row
+
+
+@app.post("/orchestrate", response_model=OrchestrateResponse)
+async def orchestrate(
+    body: OrchestrateRequest,
+    identity: Identity = Depends(require_credits("ai.orchestrator_parse")),
+):
+    # The parse credit is already deducted by the dependency; if the agent
+    # itself cannot run, give it back — nothing was produced.
+    try:
+        lens_request = await resolve_lens_request(body.prompt)
+    except AgentNotConfigured:
+        await credits.refund(identity.org_id, "ai.orchestrator_parse")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "not_configured",
+                "message": "ANTHROPIC_API_KEY is not set on the orchestrator.",
+            },
+        )
+    except Exception as exc:
+        await credits.refund(identity.org_id, "ai.orchestrator_parse")
+        log.exception("orchestrator agent failed")
+        raise HTTPException(status_code=502, detail={"error": "agent_failed"}) from exc
+
+    lens = await _match_lens(identity.org_id, lens_request)
+
+    pool = await get_pool()
+    leads_created = 0
+    jobs_enqueued: dict[str, int] = {}
+    jobs_skipped: dict[str, str] = {}
+    stopped_early = False
+
+    # Skip decisions are made once, before spending anything: a scraper must be
+    # implemented, and each target must carry the params it needs.
+    for key in lens["scraper_keys"]:
+        if key not in SCRAPERS:
+            jobs_skipped[key] = "not implemented yet"
+
+    async with pool.acquire() as conn:
+        for target in body.targets:
+            company_id = await conn.fetchval(
+                """insert into companies (country, ico, name, source)
+                   values ($1, $2, $3, 'orchestrate')
+                   on conflict (country, ico) do update set updated_at = now()
+                   returning id""",
+                target.country, target.ico, target.name or target.ico,
+            )
+            lead_id = await conn.fetchval(
+                """insert into leads (org_id, company_id, lens_id, status)
+                   values ($1, $2, $3, 'new')
+                   on conflict (org_id, company_id, lens_id) do update
+                     set updated_at = now()
+                   returning id""",
+                identity.org_id, company_id, lens["id"],
+            )
+            leads_created += 1
+
+            if stopped_early:
+                continue
+
+            for key in lens["scraper_keys"]:
+                if key in jobs_skipped:
+                    continue
+                if key == "ad_pixel_detect" and not target.url:
+                    jobs_skipped.setdefault(key, "target has no url")
+                    continue
+
+                params = (
+                    {"country": target.country, "ico": target.ico}
+                    if key == "registry_lookup"
+                    else {"url": target.url}
+                    if key == "ad_pixel_detect"
+                    else {}
+                )
+
+                job_id = await conn.fetchval(
+                    """insert into scrape_jobs
+                         (org_id, lead_id, scraper_key, params, credits_deducted)
+                       values ($1, $2, $3, $4, false)
+                       returning id""",
+                    identity.org_id, lead_id, key, params,
+                )
+                try:
+                    await credits.deduct(
+                        identity.org_id, f"scrape.{key}", "scrape_job", job_id
+                    )
+                except credits.InsufficientCredits:
+                    await conn.execute(
+                        "delete from scrape_jobs where id = $1", job_id
+                    )
+                    stopped_early = True
+                    break
+                await conn.execute(
+                    "update scrape_jobs set credits_deducted = true where id = $1",
+                    job_id,
+                )
+                jobs_enqueued[key] = jobs_enqueued.get(key, 0) + 1
+
+    balance = await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1",
+        identity.org_id,
+    )
+
+    return OrchestrateResponse(
+        lens_request=lens_request,
+        lens_id=str(lens["id"]),
+        lens_name=lens["name"],
+        leads_created=leads_created,
+        jobs_enqueued=jobs_enqueued,
+        jobs_skipped=jobs_skipped,
+        stopped_early_insufficient_credits=stopped_early,
+        credit_balance=balance,
+    )

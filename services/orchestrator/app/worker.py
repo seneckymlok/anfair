@@ -1,0 +1,118 @@
+"""The job worker: polls scrape_jobs, executes scrapers, enforces output schemas.
+
+Claiming is a single atomic UPDATE over a FOR UPDATE SKIP LOCKED subquery, so
+any number of worker processes can run concurrently without ever taking the
+same job or holding row locks for the duration of a scrape.
+
+Failure contract (matches docs/BILLING.md): if a job that was paid for
+(credits_deducted) fails for any reason — scraper exception, output failing the
+registry's schema, unknown scraper key — the worker refunds exactly that job's
+action and records the error on the row. A user never pays for a call that
+produced nothing usable.
+"""
+
+import asyncio
+import logging
+
+from jsonschema import ValidationError, validate
+
+from . import credits
+from .config import get_settings
+from .db import get_pool
+from .scrapers import SCRAPERS
+
+log = logging.getLogger("anfair.worker")
+
+_CLAIM_SQL = """
+update scrape_jobs set status = 'running', started_at = now()
+where id in (
+  select id from scrape_jobs
+  where status = 'queued'
+  order by created_at
+  limit $1
+  for update skip locked
+)
+returning id, org_id, lead_id, scraper_key, params
+"""
+
+
+async def _output_schema(scraper_key: str) -> dict | None:
+    pool = await get_pool()
+    return await pool.fetchval(
+        "select output_schema from scraper_registry where key = $1", scraper_key
+    )
+
+
+async def _finish(job_id, status: str, *, result: dict | None = None, error: str | None = None):
+    pool = await get_pool()
+    await pool.execute(
+        """update scrape_jobs
+           set status = $2, result = $3, error = $4, finished_at = now()
+           where id = $1""",
+        job_id, status, result, error,
+    )
+
+
+async def _refund_if_paid(job) -> None:
+    pool = await get_pool()
+    paid = await pool.fetchval(
+        "select credits_deducted from scrape_jobs where id = $1", job["id"]
+    )
+    if paid:
+        await credits.refund(
+            job["org_id"], f"scrape.{job['scraper_key']}", "scrape_job", job["id"]
+        )
+
+
+async def run_job(job) -> None:
+    key = job["scraper_key"]
+    scraper = SCRAPERS.get(key)
+    if scraper is None:
+        await _finish(job["id"], "failed", error=f"scraper not implemented: {key}")
+        await _refund_if_paid(job)
+        return
+
+    try:
+        result = await scraper(job["params"] or {})
+    except Exception as exc:  # any scraper failure fails the job, never the worker
+        log.warning("job %s (%s) failed: %s", job["id"], key, exc)
+        await _finish(job["id"], "failed", error=str(exc)[:1000])
+        await _refund_if_paid(job)
+        return
+
+    schema = await _output_schema(key)
+    if schema is not None:
+        try:
+            validate(result, schema)
+        except ValidationError as exc:
+            await _finish(
+                job["id"], "failed",
+                error=f"output failed schema validation: {exc.message}"[:1000],
+            )
+            await _refund_if_paid(job)
+            return
+
+    await _finish(job["id"], "succeeded", result=result)
+
+
+async def poll_once(batch_size: int | None = None) -> int:
+    """Claim and run up to batch_size jobs; returns how many were claimed."""
+    settings = get_settings()
+    pool = await get_pool()
+    jobs = await pool.fetch(_CLAIM_SQL, batch_size or settings.worker_batch_size)
+    if jobs:
+        await asyncio.gather(*(run_job(job) for job in jobs))
+    return len(jobs)
+
+
+async def run_forever() -> None:
+    settings = get_settings()
+    log.info("worker loop started (poll every %.1fs)", settings.worker_poll_interval_seconds)
+    while True:
+        try:
+            claimed = await poll_once()
+        except Exception:
+            log.exception("worker poll failed; continuing")
+            claimed = 0
+        if claimed == 0:
+            await asyncio.sleep(settings.worker_poll_interval_seconds)
