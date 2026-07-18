@@ -87,17 +87,22 @@ export async function runHunt(
       ok: false,
       message: `Unparseable target line(s): ${bad.join(" | ")} — expected COUNTRY;ICO;URL;NAME`,
     };
-  if (targets.length === 0) return { ok: false, message: "Add at least one target." };
 
   const { status, body } = await orchestratorFetch("/orchestrate", {
     method: "POST",
-    body: JSON.stringify({ prompt, targets }),
+    // No targets pasted -> the engine selects them from the registry pool
+    // using the criteria parsed out of the prompt.
+    body: JSON.stringify(
+      targets.length > 0 ? { prompt, targets } : { prompt },
+    ),
   });
 
   if (status === 402)
     return { ok: false, message: "Out of Hunter Credits. Top up to keep hunting." };
   if (status === 503)
     return { ok: false, message: "The AI engine isn't configured yet (missing API key)." };
+  if (status === 422 && body?.detail?.error === "no_matching_companies")
+    return { ok: false, message: body.detail.message };
   if (status !== 200)
     return { ok: false, message: `Engine error (${status}).`, detail: body };
 
@@ -105,9 +110,12 @@ export async function runHunt(
   const enqueued = Object.entries(body.jobs_enqueued as Record<string, number>)
     .map(([k, v]) => `${k}×${v}`)
     .join(", ");
+  const found = body.auto_selected
+    ? ` Found: ${(body.selected_companies as string[]).slice(0, 5).join(", ")}${body.selected_companies.length > 5 ? "…" : ""}.`
+    : "";
   return {
     ok: true,
-    message: `Lens “${body.lens_name}” matched — ${body.leads_created} lead(s), jobs: ${enqueued || "none"}. Balance: ${body.credit_balance} cr.`,
+    message: `Lens “${body.lens_name}” matched — ${body.leads_created} lead(s), jobs: ${enqueued || "none"}.${found} Balance: ${body.credit_balance} cr.`,
     detail: body,
   };
 }

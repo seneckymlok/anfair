@@ -37,13 +37,28 @@ class LensRequest(BaseModel):
             "ad_spend, tech_failure."
         ),
     )
+    nace_prefixes: list[str] = Field(
+        default_factory=list,
+        description=(
+            "SK NACE code prefixes (2-5 digits) matching the industries the "
+            "prompt names, e.g. e-commerce/e-shops -> ['4791'], software/IT -> "
+            "['62'], logistics -> ['49','52'], real estate -> ['68'], "
+            "restaurants -> ['56'], construction -> ['41','42','43']. Empty "
+            "list means any industry."
+        ),
+    )
+    target_count: int = Field(
+        default=10, ge=1, le=25,
+        description="How many companies to hunt; from the prompt ('top 20') or 10.",
+    )
 
 
 ORCHESTRATOR_SYSTEM = """You classify a lead-generation request into a structured spec.
 You do not look up any facts and you do not draft anything. You only choose values from the
 enums and signal names given to you. If the user's request doesn't clearly map to a known
 persona, choose "custom" and put their intent into industry_keywords. If no region is stated,
-default to "SK"."""
+default to "SK". Translate any named industry into NACE code prefixes; if the
+user gives a number of companies, use it (cap 25)."""
 
 
 class AgentNotConfigured(Exception):

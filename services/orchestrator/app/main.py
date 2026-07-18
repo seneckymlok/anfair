@@ -78,9 +78,9 @@ class Target(BaseModel):
 
 class OrchestrateRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=2000)
-    # v1: explicit targets. Bulk selection out of `companies` arrives with the
-    # registry ingest; the pipeline downstream of this list is identical.
-    targets: list[Target] = Field(min_length=1, max_length=100)
+    # Optional override. Without it, targets are selected from the ingested
+    # companies pool by the criteria the agent parses out of the prompt.
+    targets: list[Target] | None = Field(default=None, max_length=100)
 
 
 class OrchestrateResponse(BaseModel):
@@ -92,6 +92,8 @@ class OrchestrateResponse(BaseModel):
     jobs_skipped: dict[str, str]
     stopped_early_insufficient_credits: bool
     targets_skipped_dnc: int = 0
+    auto_selected: bool = False
+    selected_companies: list[str] = []
     credit_balance: int
 
 
@@ -145,6 +147,54 @@ async def orchestrate(
     lens = await _match_lens(identity.org_id, lens_request)
 
     pool = await get_pool()
+    targets = body.targets
+    auto_selected = False
+    if not targets:
+        # Deterministic selection: the agent only classified (region, NACE,
+        # count); companies come from the registry-fed pool, minus everything
+        # this org already has as a lead or has sworn off. No LLM invents
+        # a company here — every target is a traceable registry row.
+        nace_clause = ""
+        params: list = [identity.org_id, lens_request.region]
+        if lens_request.nace_prefixes:
+            patterns = [f"{p.rstrip('%')}%" for p in lens_request.nace_prefixes]
+            params.append(patterns)
+            nace_clause = f"and c.nace_code like any(${len(params)})"
+        params.append(lens_request.target_count)
+        rows = await pool.fetch(
+            f"""select c.country, c.ico, c.name
+                from companies c
+                where c.country = $2
+                  and c.source = 'registeruz_ingest'
+                  {nace_clause}
+                  and not exists (select 1 from leads l
+                                  where l.org_id = $1 and l.company_id = c.id)
+                  and not exists (select 1 from do_not_contact d
+                                  where d.org_id = $1 and d.company_id = c.id)
+                order by c.updated_at desc
+                limit ${len(params)}""",
+            *params,
+        )
+        if not rows:
+            await credits.refund(identity.org_id, "ai.orchestrator_parse")
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "no_matching_companies",
+                    "message": (
+                        "The registry pool has no untouched companies matching "
+                        f"{lens_request.region}"
+                        + (f" / NACE {','.join(lens_request.nace_prefixes)}"
+                           if lens_request.nace_prefixes else "")
+                        + " yet. Paste targets or widen the hunt."
+                    ),
+                },
+            )
+        targets = [
+            Target(country=r["country"], ico=r["ico"], name=r["name"])
+            for r in rows
+        ]
+        auto_selected = True
     leads_created = 0
     jobs_enqueued: dict[str, int] = {}
     jobs_skipped: dict[str, str] = {}
@@ -158,7 +208,7 @@ async def orchestrate(
             jobs_skipped[key] = "not implemented yet"
 
     async with pool.acquire() as conn:
-        for target in body.targets:
+        for target in targets:
             company_id = await conn.fetchval(
                 """insert into companies (country, ico, name, source)
                    values ($1, $2, $3, 'orchestrate')
@@ -244,6 +294,8 @@ async def orchestrate(
         jobs_skipped=jobs_skipped,
         stopped_early_insufficient_credits=stopped_early,
         targets_skipped_dnc=targets_skipped_dnc,
+        auto_selected=auto_selected,
+        selected_companies=[t.name or t.ico for t in targets] if auto_selected else [],
         credit_balance=balance,
     )
 

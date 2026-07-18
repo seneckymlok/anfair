@@ -249,3 +249,102 @@ async def test_scoring_flags_full_pass_lead():
     assert outcome["flag"] is None
 
     await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_prompt_only_hunt_selects_from_pool(monkeypatch):
+    """No targets pasted: the agent's parsed criteria (stubbed — no API key
+    here) drive a deterministic SQL selection from the registry pool, minus
+    existing leads and DNC. Every selected company is a traceable row."""
+    from app.agent import LensRequest
+
+    async def fake_resolve(prompt: str) -> LensRequest:
+        return LensRequest(
+            persona="performance_marketer", region="SK",
+            industry_keywords=["software"],
+            required_signals=["financial_growth"],
+            nace_prefixes=["62"], target_count=2,
+        )
+
+    monkeypatch.setattr(app_main, "resolve_lens_request", fake_resolve)
+
+    token = await _sign_in()
+    pool = await get_pool()
+    org_id = await pool.fetchval(
+        """select om.org_id from organization_members om
+           join auth.users u on u.id = om.user_id where u.email = $1""",
+        EMAIL,
+    )
+    await pool.execute(
+        "update internal_wallets set balance_credits = 100 where org_id = $1", org_id
+    )
+    # Seeded pool: three software companies, one e-shop. One software company
+    # is already this org's lead and must NOT be re-selected.
+    ids = {}
+    for ico, name, nace in [
+        ("60000001", "Softy One s.r.o.", "62010"),
+        ("60000002", "Softy Two s.r.o.", "62090"),
+        ("60000003", "Softy Three s.r.o.", "62020"),
+        ("60000004", "Shop One s.r.o.", "47910"),
+    ]:
+        ids[ico] = await pool.fetchval(
+            """insert into companies (country, ico, name, nace_code, source)
+               values ('SK', $1, $2, $3, 'registeruz_ingest')
+               on conflict (country, ico) do update
+                 set nace_code = excluded.nace_code, source = excluded.source,
+                     updated_at = now()
+               returning id""",
+            ico, name, nace,
+        )
+    lens_id = await pool.fetchval(
+        "select id from lenses where org_id is null limit 1"
+    )
+    await pool.execute(
+        """insert into leads (org_id, company_id, lens_id, status)
+           values ($1, $2, $3, 'contacted')
+           on conflict (org_id, company_id, lens_id) do nothing""",
+        org_id, ids["60000001"], lens_id,
+    )
+
+    transport = httpx.ASGITransport(app=app_main.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/orchestrate",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"prompt": "find growing SK software companies, top 2"},
+            timeout=30,
+        )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["auto_selected"] is True
+    # Exactly 2, all NACE-62, never the existing lead, never the e-shop.
+    assert len(body["selected_companies"]) == 2
+    assert set(body["selected_companies"]) <= {
+        "Softy Two s.r.o.", "Softy Three s.r.o.",
+    }
+
+    # Poolless criteria fail honestly and refund the parse credit.
+    async def fake_resolve_neverland(prompt: str) -> LensRequest:
+        return LensRequest(
+            persona="performance_marketer", region="SK",
+            nace_prefixes=["0119999"], target_count=5,
+        )
+    monkeypatch.setattr(app_main, "resolve_lens_request", fake_resolve_neverland)
+    balance_before = await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1", org_id
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/orchestrate",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"prompt": "find unicorn farmers"},
+            timeout=30,
+        )
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["error"] == "no_matching_companies"
+    balance_after = await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1", org_id
+    )
+    assert balance_after == balance_before  # parse credit refunded
+
+    await close_pool()

@@ -59,11 +59,10 @@ export function HuntForm() {
         {showTargets && (
           <div className="border-t border-edge px-5 py-3">
             <p className="mb-1.5 text-[11px] uppercase tracking-wide text-faint">
-              targets — one per line · COUNTRY;IČO;URL;NAME
+              optional targets — leave empty and the prompt finds them · COUNTRY;IČO;URL;NAME
             </p>
             <textarea
               name="targets"
-              required
               rows={3}
               value={targetsText}
               onChange={(e) => setTargetsText(e.target.value)}
