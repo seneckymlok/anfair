@@ -1,22 +1,22 @@
 @import "tailwindcss";
 
 /* ── ANFAIR ──────────────────────────────────────────────────
-   Neutral instrument surfaces (no color cast), one ember
+   Neutral instrument surfaces (no color cast), one tempered-lime
    accent spent in tiny doses, hierarchy by type and space.
    The mark — an A with a tilted crossbar — carries identity;
    the UI stays quiet. */
 
 :root {
-  --bg: #1b1a19;         /* neutral warm-grey black, zero brown cast */
-  --surface: #232221;
-  --surface-2: #2b2a28;
-  --border: #383632;
-  --border-2: #4a4741;
-  --text: #eceae4;
-  --muted: #a6a199;
-  --faint: #767169;
-  --ember: #d4884e;      /* the accent: found value; spent sparingly */
-  --ember-strong: #e29d5f;
+  --bg: #191a19;         /* cool-neutral black; lime wants no warmth in the base */
+  --surface: #222322;
+  --surface-2: #2a2b2a;
+  --border: #363835;
+  --border-2: #474a46;
+  --text: #eaece6;
+  --muted: #a0a49b;
+  --faint: #71756d;
+  --lime: #aee267;       /* tempered lime: the edge; spent sparingly */
+  --lime-strong: #c4f080;
   --green: #7fae7a;
   --red: #e05252;
 }
@@ -30,8 +30,8 @@
   --color-ink: var(--text);
   --color-muted: var(--muted);
   --color-faint: var(--faint);
-  --color-ember: var(--ember);
-  --color-ember-strong: var(--ember-strong);
+  --color-lime: var(--lime);
+  --color-lime-strong: var(--lime-strong);
   --color-verify: var(--green);
   --color-danger: var(--red);
   --font-sans: var(--font-figtree);
@@ -51,8 +51,8 @@ body {
 }
 
 ::selection {
-  background: var(--ember);
-  color: #1b1a19;
+  background: var(--lime);
+  color: #191a19;
 }
 
 /* one speed, one curve */
@@ -65,7 +65,7 @@ body {
 .hero-glow {
   background: radial-gradient(
     520px 260px at 50% 30%,
-    rgba(212, 136, 78, 0.07),
+    rgba(174, 226, 103, 0.055),
     transparent 70%
   );
 }

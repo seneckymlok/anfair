@@ -1,5 +1,5 @@
 /** The Anfair mark: an A whose crossbar tilts upward — the unfair advantage
- * drawn into the letter itself. Legs in ink, the tilted bar in ember. */
+ * drawn into the letter itself. Legs in ink, the tilted bar in lime. */
 export function Logo({ size = 24 }: { size?: number }) {
   return (
     <svg
@@ -18,7 +18,7 @@ export function Logo({ size = 24 }: { size?: number }) {
       />
       <path
         d="M7.6 15.4 L16.9 12.1"
-        stroke="var(--ember)"
+        stroke="var(--lime)"
         strokeWidth="2.4"
         strokeLinecap="round"
       />

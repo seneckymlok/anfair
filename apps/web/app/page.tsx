@@ -62,7 +62,7 @@ export default async function Home() {
           <span className="hidden text-faint sm:inline">{orgName}</span>
           <span className="t flex items-center gap-2 rounded-full border border-edge px-3 py-1.5 text-[13px] text-muted">
             <span
-              className={`inline-block h-1.5 w-1.5 rounded-full ${balance === 0 ? "bg-danger" : "bg-ember"}`}
+              className={`inline-block h-1.5 w-1.5 rounded-full ${balance === 0 ? "bg-danger" : "bg-lime"}`}
             />
             {balance.toLocaleString()} credits
           </span>
