@@ -1,24 +1,24 @@
 @import "tailwindcss";
 
-/* ── ANFAIR · assistant-dark ─────────────────────────────────
-   Trust grammar borrowed from the tools people already trust:
-   one centered question, recessive chrome, soft geometry,
-   hierarchy by type and space — never by boxes. One warm
-   accent (burnished amber = found value); red only for waste. */
+/* ── ANFAIR ──────────────────────────────────────────────────
+   Neutral instrument surfaces (no color cast), one ember
+   accent spent in tiny doses, hierarchy by type and space.
+   The mark — an A with a tilted crossbar — carries identity;
+   the UI stays quiet. */
 
 :root {
-  --bg: #181614;         /* warm near-black, not blue-black */
-  --surface: #201d1a;    /* cards */
-  --surface-2: #282420;  /* elevated / hover */
-  --border: #322d27;     /* subtle strokes */
-  --border-2: #453e35;   /* focused strokes */
-  --text: #ece9e2;
-  --muted: #a09a8e;
-  --faint: #6d675d;
-  --amber: #d6a054;      /* the one accent */
-  --amber-strong: #e4b672;
-  --green: #7fae7a;      /* validated / verified only */
-  --red: #e05252;        /* waste / errors only */
+  --bg: #1b1a19;         /* neutral warm-grey black, zero brown cast */
+  --surface: #232221;
+  --surface-2: #2b2a28;
+  --border: #383632;
+  --border-2: #4a4741;
+  --text: #eceae4;
+  --muted: #a6a199;
+  --faint: #767169;
+  --ember: #d4884e;      /* the accent: found value; spent sparingly */
+  --ember-strong: #e29d5f;
+  --green: #7fae7a;
+  --red: #e05252;
 }
 
 @theme inline {
@@ -30,8 +30,8 @@
   --color-ink: var(--text);
   --color-muted: var(--muted);
   --color-faint: var(--faint);
-  --color-amber: var(--amber);
-  --color-amber-strong: var(--amber-strong);
+  --color-ember: var(--ember);
+  --color-ember-strong: var(--ember-strong);
   --color-verify: var(--green);
   --color-danger: var(--red);
   --font-sans: var(--font-figtree);
@@ -51,14 +51,23 @@ body {
 }
 
 ::selection {
-  background: var(--amber);
-  color: #181614;
+  background: var(--ember);
+  color: #1b1a19;
 }
 
-/* calm motion: one speed, one curve, used sparingly */
+/* one speed, one curve */
 .t {
   transition: background-color 150ms ease, border-color 150ms ease,
-    color 150ms ease, opacity 150ms ease;
+    color 150ms ease, opacity 150ms ease, box-shadow 150ms ease;
+}
+
+/* a barely-there warm breath behind the hero — depth without color noise */
+.hero-glow {
+  background: radial-gradient(
+    520px 260px at 50% 30%,
+    rgba(212, 136, 78, 0.07),
+    transparent 70%
+  );
 }
 
 @keyframes rise {

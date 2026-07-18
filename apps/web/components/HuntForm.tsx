@@ -11,17 +11,44 @@ export function HuntForm() {
   const [showTargets, setShowTargets] = useState(true);
 
   return (
-    <form action={action} className="mt-9 w-full max-w-2xl text-left">
-      {/* the composer: one soft vessel, like the tools they already trust */}
-      <div className="t rounded-2xl border border-edge bg-surface focus-within:border-edge-2">
-        <input
-          name="prompt"
-          required
-          placeholder="Growing SK e-shops paying for ads with slow mobile sites…"
-          className="w-full bg-transparent px-5 pb-3 pt-4 text-[15px] outline-none placeholder:text-faint"
-        />
+    <form action={action} className="mt-10 w-full max-w-2xl text-left">
+      {/* one vessel: a tall soft pill, affordances like the tools they trust */}
+      <div className="t rounded-[28px] border border-edge bg-surface shadow-[0_1px_0_0_rgba(255,255,255,0.03)_inset,0_8px_24px_-16px_rgba(0,0,0,0.6)] focus-within:border-edge-2">
+        <div className="flex items-center gap-2 pl-3 pr-2.5 pt-2.5 pb-2">
+          <button
+            type="button"
+            onClick={() => setShowTargets(!showTargets)}
+            aria-label={showTargets ? "Hide targets" : "Add targets"}
+            title={showTargets ? "Hide targets" : "Add targets"}
+            className={`t flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lg ${
+              showTargets
+                ? "bg-surface-2 text-ink"
+                : "text-muted hover:bg-surface-2 hover:text-ink"
+            }`}
+          >
+            +
+          </button>
+          <input
+            name="prompt"
+            required
+            placeholder="Who should Anfair hunt for you?"
+            className="min-w-0 flex-1 bg-transparent px-1 py-2 text-[15px] outline-none placeholder:text-faint"
+          />
+          <button
+            type="submit"
+            disabled={pending}
+            aria-label="Hunt"
+            className="t flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ink text-[15px] font-semibold text-bg hover:bg-white disabled:opacity-40"
+          >
+            {pending ? "…" : "↑"}
+          </button>
+        </div>
+
         {showTargets && (
           <div className="border-t border-edge px-5 py-3">
+            <p className="mb-1.5 text-[11px] uppercase tracking-wide text-faint">
+              targets — one per line · COUNTRY;IČO;URL;NAME
+            </p>
             <textarea
               name="targets"
               required
@@ -31,30 +58,12 @@ export function HuntForm() {
             />
           </div>
         )}
-        <div className="flex items-center justify-between px-4 pb-3">
-          <button
-            type="button"
-            onClick={() => setShowTargets(!showTargets)}
-            className="t rounded-full px-2 py-1 text-[12px] text-faint hover:text-muted"
-          >
-            {showTargets ? "targets · COUNTRY;IČO;URL;NAME" : "add targets"}
-          </button>
-          <button
-            type="submit"
-            disabled={pending}
-            aria-label="Hunt"
-            className="t flex h-9 items-center gap-2 rounded-full bg-amber px-4 text-[13px] font-semibold text-[#181614] hover:bg-amber-strong disabled:opacity-40"
-          >
-            {pending ? "Hunting…" : "Hunt"}
-            {!pending && <span aria-hidden>↑</span>}
-          </button>
-        </div>
       </div>
 
       {state && (
         <p
           role="status"
-          className={`rise mt-3 px-2 text-[13px] leading-relaxed ${
+          className={`rise mt-3 px-3 text-[13px] leading-relaxed ${
             state.ok ? "text-verify" : "text-danger"
           }`}
         >

@@ -3,6 +3,7 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
 import { HuntForm } from "@/components/HuntForm";
 import { LeadRow, type Lead } from "@/components/LeadRow";
+import { Logo } from "@/components/Logo";
 
 export const dynamic = "force-dynamic";
 
@@ -51,14 +52,17 @@ export default async function Home() {
     <div className="flex min-h-screen flex-col">
       {/* ── recessive top bar ── */}
       <header className="mx-auto flex w-full max-w-4xl items-center justify-between px-6 py-5">
-        <span className="text-[15px] font-semibold tracking-tight">
-          Anfair
+        <span className="flex items-center gap-2.5">
+          <Logo size={20} />
+          <span className="text-[15px] font-semibold tracking-tight">
+            Anfair
+          </span>
         </span>
         <div className="flex items-center gap-5 text-sm">
           <span className="hidden text-faint sm:inline">{orgName}</span>
           <span className="t flex items-center gap-2 rounded-full border border-edge px-3 py-1.5 text-[13px] text-muted">
             <span
-              className={`inline-block h-1.5 w-1.5 rounded-full ${balance === 0 ? "bg-danger" : "bg-amber"}`}
+              className={`inline-block h-1.5 w-1.5 rounded-full ${balance === 0 ? "bg-danger" : "bg-ember"}`}
             />
             {balance.toLocaleString()} credits
           </span>
@@ -73,14 +77,15 @@ export default async function Home() {
       <main className="mx-auto w-full max-w-4xl flex-1 px-6">
         {/* ── the question ── */}
         <section
-          className={`flex flex-col items-center text-center ${hasLeads ? "pt-14" : "pt-[16vh]"}`}
+          className={`hero-glow flex flex-col items-center text-center ${hasLeads ? "pt-14" : "pt-[15vh]"}`}
         >
-          <h1 className="font-serif text-[2.6rem] leading-tight tracking-tight text-ink">
-            Who are we <em className="text-amber-strong">hunting</em> today?
+          <h1 className="flex items-center gap-4 font-serif text-4xl leading-tight tracking-tight text-ink">
+            <Logo size={34} />
+            Who are we hunting today?
           </h1>
-          <p className="mt-3 max-w-md text-[15px] leading-relaxed text-muted">
-            Every fact is pulled from official registries and live websites.
-            Nothing is invented — that&apos;s the whole point.
+          <p className="mt-4 max-w-md text-[15px] leading-relaxed text-muted">
+            Every fact pulled from official registries and live websites.
+            Nothing invented.
           </p>
           <HuntForm />
         </section>

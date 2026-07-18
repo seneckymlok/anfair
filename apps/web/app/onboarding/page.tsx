@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import { createOrganization, type ActionState } from "@/app/actions";
+import { Logo } from "@/components/Logo";
 
 export default function OnboardingPage() {
   const [state, action, pending] = useActionState<ActionState | null, FormData>(
@@ -11,8 +12,10 @@ export default function OnboardingPage() {
 
   return (
     <main className="flex min-h-screen flex-col items-center justify-center px-6">
-      <div className="w-full max-w-sm text-center">
-        <p className="text-[15px] font-semibold tracking-tight">Anfair</p>
+      <div className="hero-glow w-full max-w-sm text-center">
+        <div className="flex justify-center">
+          <Logo size={36} />
+        </div>
         <h1 className="mt-6 font-serif text-4xl leading-tight tracking-tight">
           Name your agency.
         </h1>
@@ -37,7 +40,7 @@ export default function OnboardingPage() {
           <button
             type="submit"
             disabled={pending}
-            className="t w-full rounded-xl bg-amber px-4 py-3 text-[14px] font-semibold text-[#181614] hover:bg-amber-strong disabled:opacity-40"
+            className="t w-full rounded-xl bg-ink px-4 py-3 text-[14px] font-semibold text-bg hover:bg-white disabled:opacity-40"
           >
             {pending ? "…" : "Create organization"}
           </button>

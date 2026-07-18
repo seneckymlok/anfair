@@ -39,7 +39,7 @@ export function LeadRow({ lead }: { lead: Lead }) {
         <div className="w-12 shrink-0 text-center">
           <p
             className={`text-[26px] font-semibold tabular-nums leading-none ${
-              flagged ? "text-amber-strong" : "text-muted"
+              flagged ? "text-ember-strong" : "text-muted"
             }`}
           >
             {lead.priority_score}
