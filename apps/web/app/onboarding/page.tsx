@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { createOrganization, type ActionState } from "@/app/actions";
-import { Logo } from "@/components/Logo";
+import { Wordmark } from "@/components/Logo";
 
 export default function OnboardingPage() {
   const [state, action, pending] = useActionState<ActionState | null, FormData>(
@@ -14,7 +14,7 @@ export default function OnboardingPage() {
     <main className="flex min-h-screen flex-col items-center justify-center px-6">
       <div className="w-full max-w-sm text-center">
         <div className="flex justify-center">
-          <Logo size={36} />
+          <Wordmark height={30} />
         </div>
         <h1 className="mt-6 font-serif text-4xl leading-tight tracking-tight">
           Name your agency.

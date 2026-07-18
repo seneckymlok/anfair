@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabaseBrowser } from "@/lib/supabase/client";
-import { Logo } from "@/components/Logo";
+import { Wordmark } from "@/components/Logo";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -35,7 +35,7 @@ export default function LoginPage() {
     <main className="flex min-h-screen flex-col items-center justify-center px-6">
       <div className="w-full max-w-sm text-center">
         <div className="flex justify-center">
-          <Logo size={36} />
+          <Wordmark height={30} />
         </div>
         <h1 className="mt-6 font-serif text-4xl leading-tight tracking-tight">
           The unfair advantage.

@@ -43,5 +43,8 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/|favicon.ico|.*\\.(?:svg|png|jpg)).*)"],
+  // Exclude Next internals and any static asset request (favicon/icons, and
+  // anything under /public — images, fonts, etc.) by file extension, rather
+  // than an incomplete allowlist of extensions.
+  matcher: ["/((?!_next/|favicon\\.ico|apple-icon\\.png|icon\\.png|.*\\.[\\w]+$).*)"],
 };

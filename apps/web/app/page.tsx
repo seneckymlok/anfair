@@ -3,7 +3,7 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
 import { HuntForm } from "@/components/HuntForm";
 import { LeadRow, type Lead } from "@/components/LeadRow";
-import { Logo } from "@/components/Logo";
+import { Logo, Wordmark } from "@/components/Logo";
 
 export const dynamic = "force-dynamic";
 
@@ -52,12 +52,7 @@ export default async function Home() {
     <div className="flex min-h-screen flex-col">
       {/* ── recessive top bar ── */}
       <header className="mx-auto flex w-full max-w-4xl items-center justify-between px-6 py-5">
-        <span className="flex items-center gap-2.5">
-          <Logo size={20} />
-          <span className="text-[15px] font-semibold tracking-tight">
-            Anfair
-          </span>
-        </span>
+        <Wordmark height={19} />
         <div className="flex items-center gap-5 text-sm">
           <span className="hidden text-faint sm:inline">{orgName}</span>
           <span className="t flex items-center gap-2 rounded-full border border-edge px-3 py-1.5 text-[13px] text-muted">
@@ -79,8 +74,8 @@ export default async function Home() {
         <section
           className={`flex flex-col items-center text-center ${hasLeads ? "pt-16" : "pt-[18vh]"}`}
         >
-          <h1 className="flex items-center gap-4 font-serif text-4xl leading-tight tracking-tight text-ink">
-            <Logo size={34} />
+          <h1 className="flex items-center gap-3 font-serif text-4xl leading-tight tracking-tight text-ink">
+            <Logo size={40} />
             Who are we hunting today?
           </h1>
           <p className="mt-4 text-[15px] text-muted">
