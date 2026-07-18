@@ -89,7 +89,11 @@ async def _execute_job(job) -> None:
         result = await scraper(job["params"] or {})
     except Exception as exc:  # any scraper failure fails the job, never the worker
         log.warning("job %s (%s) failed: %s", job["id"], key, exc)
-        await _finish(job["id"], "failed", error=str(exc)[:1000])
+        # Some exceptions (httpx timeouts among them) stringify to "", which
+        # would record a failure with no cause; always keep the type name.
+        await _finish(
+            job["id"], "failed", error=f"{type(exc).__name__}: {exc}"[:1000]
+        )
         await _refund_if_paid(job)
         return
 

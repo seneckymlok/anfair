@@ -4,6 +4,7 @@ Routes:
   GET  /health                liveness + db check, no auth
   GET  /me                    verified identity + wallet balance
   POST /orchestrate           prompt -> LensRequest -> lens -> leads + paid jobs
+  POST /leads/{id}/draft      3-step RAG chain -> validated outreach draft
 
 The job worker runs in-process (a background task started on lifespan) so local
 development needs exactly one command. A dedicated worker deployment can later
@@ -20,7 +21,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import credits, worker
+from . import credits, rag, worker
 from .agent import AgentNotConfigured, LensRequest, resolve_lens_request
 from .auth import Identity, get_identity
 from .credits import require_credits
@@ -230,5 +231,84 @@ async def orchestrate(
         jobs_enqueued=jobs_enqueued,
         jobs_skipped=jobs_skipped,
         stopped_early_insufficient_credits=stopped_early,
+        credit_balance=balance,
+    )
+
+
+class DraftResponse(BaseModel):
+    draft_id: str
+    draft_text: str
+    valid: bool
+    attempts: int
+    fallback_used: bool
+    unsupported_claims: list[str]
+    facts: dict
+    credit_balance: int
+
+
+@app.post("/leads/{lead_id}/draft", response_model=DraftResponse)
+async def draft_lead(
+    lead_id: UUID,
+    identity: Identity = Depends(get_identity),
+):
+    """Run the 3-step chain for one lead. Charges ai.draft_step_b +
+    ai.validate_step_c once each per request (internal retries are on us);
+    both are refunded if the chain produces nothing."""
+    pool = await get_pool()
+    lens_instructions = await pool.fetchval(
+        """select l.prompt_template
+           from leads ld join lenses l on l.id = ld.lens_id
+           where ld.id = $1 and ld.org_id = $2""",
+        lead_id, identity.org_id,
+    )
+    if lens_instructions is None:
+        raise HTTPException(status_code=404, detail={"error": "lead_not_found"})
+
+    charged: list[str] = []
+    try:
+        for action in ("ai.draft_step_b", "ai.validate_step_c"):
+            await credits.deduct(identity.org_id, action, "lead", lead_id)
+            charged.append(action)
+    except credits.InsufficientCredits:
+        for action in charged:
+            await credits.refund(identity.org_id, action, "lead", lead_id)
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": "insufficient_credits",
+                "message": "Your organization is out of Hunter Credits.",
+            },
+        )
+
+    try:
+        outcome = await rag.draft_with_validation(lead_id, lens_instructions)
+    except rag.RagNotConfigured:
+        for action in charged:
+            await credits.refund(identity.org_id, action, "lead", lead_id)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "not_configured",
+                "message": "ANTHROPIC_API_KEY is not set on the orchestrator.",
+            },
+        )
+    except Exception as exc:
+        for action in charged:
+            await credits.refund(identity.org_id, action, "lead", lead_id)
+        log.exception("RAG chain failed for lead %s", lead_id)
+        raise HTTPException(status_code=502, detail={"error": "rag_failed"}) from exc
+
+    balance = await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1",
+        identity.org_id,
+    )
+    return DraftResponse(
+        draft_id=outcome.draft_id,
+        draft_text=outcome.draft_text,
+        valid=outcome.valid,
+        attempts=outcome.attempts,
+        fallback_used=outcome.fallback_used,
+        unsupported_claims=outcome.unsupported_claims,
+        facts=outcome.facts,
         credit_balance=balance,
     )

@@ -172,7 +172,14 @@ async def financial_growth(params: dict) -> dict:
             "CZ has no free structured financial statements"
         )
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    # Bounded concurrency + connect retries: a filer can have 25+ statements,
+    # and registeruz throttles bursty clients (observed live as ConnectTimeout
+    # after repeated full-parallel fetches).
+    transport = httpx.AsyncHTTPTransport(retries=2)
+    limits = httpx.Limits(max_connections=4)
+    async with httpx.AsyncClient(
+        timeout=_TIMEOUT, transport=transport, limits=limits
+    ) as client:
         units = await _get_json(
             client, "uctovne-jednotky", **{"zmenene-od": "2000-01-01", "ico": ico}
         )
