@@ -4,7 +4,14 @@ Routes:
   GET  /health                liveness + db check, no auth
   GET  /me                    verified identity + wallet balance
   POST /orchestrate           prompt -> LensRequest -> lens -> leads + paid jobs
-  POST /leads/{id}/draft      3-step RAG chain -> validated outreach draft
+  POST /leads/{id}/draft      enqueue the 3-step RAG chain (202); the worker
+                              writes the letter and the UI polls it in
+
+Neither route does slow work inline. Scraping never did; drafting stopped once
+the LLM port began pacing calls to stay inside free-tier quotas, because a
+burst of drafts would otherwise hold requests open for minutes. Both now enqueue
+and return, which is also what makes the progress visible instead of hidden
+inside a pending request.
 
 The job worker runs in-process (a background task started on lifespan) so local
 development needs exactly one command. A dedicated worker deployment can later
@@ -226,36 +233,57 @@ async def orchestrate(
     )
 
 
-class DraftResponse(BaseModel):
-    draft_id: str
-    draft_text: str
-    valid: bool
-    attempts: int
-    fallback_used: bool
-    unsupported_claims: list[str]
-    facts: dict
+class DraftEnqueuedResponse(BaseModel):
+    draft_job_id: str
+    status: str
     credit_balance: int
 
 
-@app.post("/leads/{lead_id}/draft", response_model=DraftResponse)
+@app.post(
+    "/leads/{lead_id}/draft",
+    response_model=DraftEnqueuedResponse,
+    status_code=202,
+)
 async def draft_lead(
     lead_id: UUID,
     identity: Identity = Depends(get_identity),
 ):
-    """Run the 3-step chain for one lead. Charges ai.draft_step_b +
-    ai.validate_step_c once each per request (internal retries are on us);
-    both are refunded if the chain produces nothing."""
-    telemetry.bind(org_id=identity.org_id, lead_id=lead_id, purpose="draft")
+    """Enqueue the 3-step chain for one lead and return immediately.
+
+    Charges ai.draft_step_b + ai.validate_step_c once each at enqueue, so an
+    out-of-credits organization is told now rather than after waiting in the
+    model queue; the worker refunds both if the chain produces nothing.
+    Internal retries stay on us, as before."""
     pool = await get_pool()
-    lens_instructions = await pool.fetchval(
-        """select l.prompt_template
-           from leads ld join lenses l on l.id = ld.lens_id
+    lead = await pool.fetchrow(
+        """select ld.id from leads ld
            where ld.id = $1 and ld.org_id = $2""",
         lead_id, identity.org_id,
     )
-    if lens_instructions is None:
+    if lead is None:
         raise HTTPException(status_code=404, detail={"error": "lead_not_found"})
 
+    # One letter in flight per lead; a second click returns the first job
+    # instead of buying a duplicate.
+    existing = await pool.fetchval(
+        """select id from draft_jobs
+           where lead_id = $1 and status in ('queued', 'running')""",
+        lead_id,
+    )
+    if existing is not None:
+        balance = await pool.fetchval(
+            "select balance_credits from internal_wallets where org_id = $1",
+            identity.org_id,
+        )
+        return DraftEnqueuedResponse(
+            draft_job_id=str(existing), status="queued", credit_balance=balance
+        )
+
+    job_id = await pool.fetchval(
+        """insert into draft_jobs (org_id, lead_id) values ($1, $2)
+           returning id""",
+        identity.org_id, lead_id,
+    )
     charged: list[str] = []
     try:
         for action in ("ai.draft_step_b", "ai.validate_step_c"):
@@ -264,6 +292,7 @@ async def draft_lead(
     except credits.InsufficientCredits:
         for action in charged:
             await credits.refund(identity.org_id, action, "lead", lead_id)
+        await pool.execute("delete from draft_jobs where id = $1", job_id)
         raise HTTPException(
             status_code=402,
             detail={
@@ -271,39 +300,14 @@ async def draft_lead(
                 "message": "Your organization is out of Hunter Credits.",
             },
         )
-
-    try:
-        outcome = await rag.draft_with_validation(lead_id, lens_instructions)
-    except LLMNotConfigured:
-        for action in charged:
-            await credits.refund(identity.org_id, action, "lead", lead_id)
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "error": "not_configured",
-                "message": (
-                    "No LLM provider is configured on the orchestrator. Set "
-                    "ANFAIR_GEMINI_API_KEY or ANFAIR_ANTHROPIC_API_KEY."
-                ),
-            },
-        )
-    except Exception as exc:
-        for action in charged:
-            await credits.refund(identity.org_id, action, "lead", lead_id)
-        log.exception("RAG chain failed for lead %s", lead_id)
-        raise HTTPException(status_code=502, detail={"error": "rag_failed"}) from exc
+    await pool.execute(
+        "update draft_jobs set credits_deducted = true where id = $1", job_id
+    )
 
     balance = await pool.fetchval(
         "select balance_credits from internal_wallets where org_id = $1",
         identity.org_id,
     )
-    return DraftResponse(
-        draft_id=outcome.draft_id,
-        draft_text=outcome.draft_text,
-        valid=outcome.valid,
-        attempts=outcome.attempts,
-        fallback_used=outcome.fallback_used,
-        unsupported_claims=outcome.unsupported_claims,
-        facts=outcome.facts,
-        credit_balance=balance,
+    return DraftEnqueuedResponse(
+        draft_job_id=str(job_id), status="queued", credit_balance=balance
     )

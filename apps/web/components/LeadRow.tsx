@@ -21,6 +21,7 @@ export type Lead = {
   updated_at: string;
   companies: CompanyRow | null;
   scrape_jobs: ScrapeJobRow[];
+  draft_jobs: { status: string; error: string | null; created_at: string }[];
   drafts: {
     id: string;
     draft_text: string;
@@ -197,6 +198,16 @@ export function LeadRow({ lead }: { lead: Lead }) {
   const latestDraft = [...(lead.drafts ?? [])].sort(
     (a, b) => +new Date(b.created_at) - +new Date(a.created_at),
   )[0];
+  const draftJobs = [...(lead.draft_jobs ?? [])].sort(
+    (a, b) => +new Date(b.created_at) - +new Date(a.created_at),
+  );
+  // Drafting runs in the worker, so the button reflects the queue, not this
+  // component's own pending state: a reload mid-draft still shows it working.
+  const writing = draftJobs.some(
+    (j) => j.status === "queued" || j.status === "running",
+  );
+  const lastDraftJob = draftJobs[0];
+  const draftFailed = !writing && lastDraftJob?.status === "failed";
   const isFallback = latestDraft?.model === "template_fallback";
   const flagged = lead.priority_flag != null;
   const steps = NEXT_STEPS[lead.status] ?? [];
@@ -266,10 +277,19 @@ export function LeadRow({ lead }: { lead: Lead }) {
           <form action={draftAction}>
             <input type="hidden" name="lead_id" value={lead.id} />
             <button
-              disabled={drafting}
-              className="t rounded-full border border-edge px-3 py-1.5 text-[12px] font-medium text-muted hover:border-edge-2 hover:text-ink disabled:opacity-40"
+              disabled={drafting || writing}
+              className="t flex items-center gap-1.5 rounded-full border border-edge px-3 py-1.5 text-[12px] font-medium text-muted hover:border-edge-2 hover:text-ink disabled:opacity-40"
             >
-              {drafting ? "Píšem…" : latestDraft ? "Nový návrh" : "Napísať list"}
+              {writing && (
+                <span className="inline-block h-3 w-3 animate-spin rounded-full border border-edge-2 border-t-lime" />
+              )}
+              {writing
+                ? "Píšem list…"
+                : drafting
+                  ? "Zaraďujem…"
+                  : latestDraft
+                    ? "Nový návrh"
+                    : "Napísať list"}
             </button>
           </form>
           <button
@@ -287,6 +307,11 @@ export function LeadRow({ lead }: { lead: Lead }) {
           {draftState.message}
         </p>
       )}
+      {draftFailed && (
+        <p className="px-5 pb-4 text-[13px] text-danger" role="alert">
+          Písanie listu zlyhalo, kredity boli vrátené. Skúste to znova.
+        </p>
+      )}
 
       {open && (
         <div className="rise space-y-5 border-t border-edge px-5 py-5">
@@ -297,7 +322,12 @@ export function LeadRow({ lead }: { lead: Lead }) {
             <h3 className="mb-3 text-[12px] font-medium uppercase tracking-wide text-faint">
               Návrh listu
             </h3>
-            {latestDraft ? (
+            {writing ? (
+              <p className="flex items-center gap-2 text-[13px] text-muted">
+                <span className="inline-block h-3 w-3 animate-spin rounded-full border border-edge-2 border-t-lime" />
+                Píšem list z overených zistení a kontrolujem každé tvrdenie…
+              </p>
+            ) : latestDraft ? (
               <>
                 <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px]">
                   {isFallback ? (

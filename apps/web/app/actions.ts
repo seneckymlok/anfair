@@ -133,11 +133,12 @@ export async function draftLead(
     return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
   if (status === 503)
     return { ok: false, message: "AI engine nie je nakonfigurovaný (chýba API kľúč)." };
-  if (status !== 200)
+  // 202: the letter is queued, the worker writes it, the page polls it in.
+  if (status !== 202 && status !== 200)
     return { ok: false, message: `Návrh listu zlyhal (${status}).`, detail: body };
 
   revalidatePath("/app");
-  return { ok: true, message: "List je pripravený.", detail: body };
+  return { ok: true, message: "List sa píše.", detail: body };
 }
 
 const LEAD_TRANSITIONS: Record<string, string[]> = {

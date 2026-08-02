@@ -46,9 +46,14 @@ means the site was scanned and no advertising was found: never write that they a
 "https_enabled": true means HTTPS works: never claim it is missing. Contradicting a recorded
 value is the worst error you can make here, worse than a bland email.
 
-Those verified absences tell you what you may not claim. They are not content: never report a
-non-finding to the recipient ("nezistili sme žiadnu reklamu", "HTTPS je v poriadku"). Nobody
-wants a list of what is fine about their company.
+Those verified absences tell you what you may not claim. They are not content. Never tell the
+recipient what you did not find. Sentences of this shape are forbidden outright, even though
+they are true:
+  "Zaznamenali sme, že nepoužívate žiadne reklamné platformy."
+  "Nezistili sme žiadnu reklamu."
+  "HTTPS máte v poriadku."
+An absence silences a topic; it never becomes a sentence. If the only thing you know about a
+topic is that nothing was found, write nothing about that topic at all.
 
 Choose the two or three facts that make the strongest case and build the email on those. This is
 a letter, not a scan report: do not enumerate every field, and do not mention a technology
@@ -335,6 +340,16 @@ _SLOP_PATTERNS = (
     r"dovolujem si vas oslovit s ponukou",
 )
 
+# Reporting what the scan did NOT find. True, but it tells the recipient
+# nothing useful and reveals the letter as machine-assembled. Observed live:
+# "Zaznamenali sme, že nepouzivate ziadne reklamne platformy."
+_NON_FINDING_PATTERNS = (
+    r"ne(pouzivate|mate|beziat?|bezi)\s+(u vas\s+)?ziadn",
+    r"ne(zistili|nasli|zaznamenali|evidujeme|videli)\s+sme\s+ziadn",
+    r"ziadn[ae]?\s+\w*\s*(reklam|meranie|pixel)\w*\s+sme\s+ne",
+    r"https\s+(mate|je)\s+v poriadku",
+)
+
 # A draft must read as Slovak. Diacritics alone are not proof (Czech shares
 # them), so require function words that are Slovak and not Czech.
 _SLOVAK_MARKERS = (
@@ -383,6 +398,9 @@ def draft_style_issues(text: str, signature: str = "") -> list[str]:
     for pattern in _SLOP_PATTERNS:
         if re.search(pattern, folded):
             issues.append(f"filler phrase: {pattern}")
+    for pattern in _NON_FINDING_PATTERNS:
+        if re.search(pattern, folded):
+            issues.append(f"reports a non-finding: {pattern}")
     if not folded.lstrip().startswith("dobry den"):
         issues.append("missing 'Dobrý deň' greeting")
     if "s pozdravom" not in folded:

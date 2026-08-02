@@ -195,48 +195,114 @@ async def test_chain_falls_back_after_two_invalid(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_draft_route_billing_contract(monkeypatch):
-    # Simulate the unconfigured state explicitly: a developer .env with a real
-    # key must not turn this into a live LLM call.
-    from app.llm import LLMNotConfigured
-
-    def unconfigured():
-        raise LLMNotConfigured()
-
-    monkeypatch.setattr("app.rag.get_provider", unconfigured)
-
+async def test_draft_route_enqueues_and_bills_once(monkeypatch):
+    """Drafting is queued now, so the route's contract is about money and
+    admission, not about the letter: charge on accept, refuse when broke,
+    never admit a lead that is not yours, and never buy the same letter
+    twice."""
     token = await _sign_in()
     pool = await get_pool()
     org_id, lead_id = await _make_lead(pool)
+    await pool.execute("delete from draft_jobs where lead_id = $1", lead_id)
 
     transport = httpx.ASGITransport(app=app_main.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         headers = {"Authorization": f"Bearer {token}"}
 
-        # Zero balance -> 402, nothing charged.
+        # Zero balance -> 402, nothing charged, no job left behind.
         await pool.execute(
             "update internal_wallets set balance_credits = 0 where org_id = $1", org_id
         )
         resp = await client.post(f"/leads/{lead_id}/draft", headers=headers)
         assert resp.status_code == 402
+        assert await pool.fetchval(
+            "select count(*) from draft_jobs where lead_id = $1", lead_id
+        ) == 0
 
-        # Funded but no LLM provider configured -> 503, and both charges refunded.
+        # A lead that isn't yours -> 404 before any charge.
         await pool.execute(
             "update internal_wallets set balance_credits = 50 where org_id = $1", org_id
         )
-        resp = await client.post(f"/leads/{lead_id}/draft", headers=headers)
-        assert resp.status_code == 503
-        balance = await pool.fetchval(
-            "select balance_credits from internal_wallets where org_id = $1", org_id
-        )
-        assert balance == 50
-
-        # A lead that isn't yours (random uuid) -> 404 before any charge.
         resp = await client.post(f"/leads/{uuid.uuid4()}/draft", headers=headers)
         assert resp.status_code == 404
-        balance = await pool.fetchval(
+        assert await pool.fetchval(
+            "select balance_credits from internal_wallets where org_id = $1", org_id
+        ) == 50
+
+        # Funded -> 202 with a queued job; step_b(15) + step_c(3) charged.
+        resp = await client.post(f"/leads/{lead_id}/draft", headers=headers)
+        assert resp.status_code == 202, resp.text
+        job_id = resp.json()["draft_job_id"]
+        assert await pool.fetchval(
+            "select status from draft_jobs where id = $1", uuid.UUID(job_id)
+        ) == "queued"
+        balance_after_first = await pool.fetchval(
             "select balance_credits from internal_wallets where org_id = $1", org_id
         )
-        assert balance == 50
+        assert balance_after_first == 50 - 18
+
+        # A second click while one is in flight returns the same job and does
+        # not charge again.
+        resp = await client.post(f"/leads/{lead_id}/draft", headers=headers)
+        assert resp.status_code == 202
+        assert resp.json()["draft_job_id"] == job_id
+        assert await pool.fetchval(
+            "select balance_credits from internal_wallets where org_id = $1", org_id
+        ) == balance_after_first
+
+    await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_draft_job_failure_refunds_both_charges(monkeypatch):
+    """The refund moved with the work: when the chain cannot run at all, the
+    worker gives back exactly what the route took."""
+    from app.llm import LLMNotConfigured
+    from app import worker
+
+    def unconfigured():
+        raise LLMNotConfigured()
+
+    # Fail inside the chain the way an unconfigured provider would.
+    monkeypatch.setattr("app.rag.get_provider", unconfigured)
+
+    token = await _sign_in()
+    pool = await get_pool()
+    org_id, lead_id = await _make_lead(pool)
+    await pool.execute("delete from draft_jobs where lead_id = $1", lead_id)
+    await pool.execute(
+        "update internal_wallets set balance_credits = 50 where org_id = $1", org_id
+    )
+
+    transport = httpx.ASGITransport(app=app_main.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            f"/leads/{lead_id}/draft",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    assert resp.status_code == 202
+    job_id = uuid.UUID(resp.json()["draft_job_id"])
+    assert await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1", org_id
+    ) == 50 - 18
+
+    # Claim and run exactly this job. poll_once would also sweep up whatever
+    # else the suite left queued, and those refunds land in the same wallet.
+    claimed = await pool.fetchrow(
+        """update draft_jobs set status = 'running', started_at = now()
+           where id = $1
+           returning id, org_id, lead_id, credits_deducted""",
+        job_id,
+    )
+    await worker.run_draft_job(claimed)
+
+    job = await pool.fetchrow(
+        "select status, error from draft_jobs where id = $1", job_id
+    )
+    assert job["status"] == "failed"
+    assert "LLMNotConfigured" in job["error"]
+    assert await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1", org_id
+    ) == 50
 
     await close_pool()

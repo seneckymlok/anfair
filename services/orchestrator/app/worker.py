@@ -16,7 +16,7 @@ import logging
 
 from jsonschema import ValidationError, validate
 
-from . import credits, hunts, scoring, telemetry
+from . import credits, hunts, rag, scoring, telemetry
 from .config import get_settings
 from .db import get_pool
 from .scrapers import SCRAPERS
@@ -182,14 +182,82 @@ async def _after_website_discovery(job, result: dict) -> None:
         )
 
 
+_CLAIM_DRAFTS_SQL = """
+update draft_jobs set status = 'running', started_at = now()
+where id in (
+  select id from draft_jobs
+  where status = 'queued'
+  order by created_at
+  limit $1
+  for update skip locked
+)
+returning id, org_id, lead_id, credits_deducted
+"""
+
+
+async def run_draft_job(job) -> None:
+    """Produce one letter. The credits were taken at enqueue; both come back
+    if the chain cannot produce anything, matching the scrape contract that a
+    user never pays for output they did not get.
+
+    A validation failure is NOT a failure here: the chain deliberately falls
+    back to the deterministic template and marks the lead for manual review,
+    which is a delivered letter and stays charged."""
+    telemetry.bind(
+        org_id=job["org_id"], lead_id=job["lead_id"], purpose="draft"
+    )
+    pool = await get_pool()
+    try:
+        lens_instructions = await pool.fetchval(
+            """select l.prompt_template
+               from leads ld join lenses l on l.id = ld.lens_id
+               where ld.id = $1""",
+            job["lead_id"],
+        )
+        if lens_instructions is None:
+            raise RuntimeError("lead or lens missing")
+        outcome = await rag.draft_with_validation(job["lead_id"], lens_instructions)
+    except Exception as exc:
+        log.exception("draft job %s failed", job["id"])
+        await pool.execute(
+            """update draft_jobs
+               set status = 'failed', error = $2, finished_at = now()
+               where id = $1""",
+            job["id"], f"{type(exc).__name__}: {exc}"[:1000],
+        )
+        if job["credits_deducted"]:
+            for action in ("ai.draft_step_b", "ai.validate_step_c"):
+                await credits.refund(
+                    job["org_id"], action, "lead", job["lead_id"]
+                )
+        return
+
+    await pool.execute(
+        """update draft_jobs
+           set status = 'succeeded', draft_id = $2, finished_at = now()
+           where id = $1""",
+        job["id"], outcome.draft_id,
+    )
+
+
 async def poll_once(batch_size: int | None = None) -> int:
-    """Claim and run up to batch_size jobs; returns how many were claimed."""
+    """Claim and run up to batch_size scrape jobs and draft jobs; returns how
+    many were claimed in total.
+
+    Drafts are claimed one at a time: each is two model calls that the LLM
+    port already paces per model, so claiming a batch would only build a
+    queue inside this process instead of leaving the rows visible as 'queued'
+    to the user watching them arrive."""
     settings = get_settings()
     pool = await get_pool()
     jobs = await pool.fetch(_CLAIM_SQL, batch_size or settings.worker_batch_size)
-    if jobs:
-        await asyncio.gather(*(run_job(job) for job in jobs))
-    return len(jobs)
+    drafts = await pool.fetch(_CLAIM_DRAFTS_SQL, 1)
+    if jobs or drafts:
+        await asyncio.gather(
+            *(run_job(job) for job in jobs),
+            *(run_draft_job(job) for job in drafts),
+        )
+    return len(jobs) + len(drafts)
 
 
 async def run_forever() -> None:

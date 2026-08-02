@@ -179,3 +179,16 @@ def test_missing_greeting_is_caught():
     Slovak business letter reads as rude."""
     no_greeting = CLEAN.split("\n\n", 1)[1]
     assert "missing 'Dobrý deň' greeting" in draft_style_issues(no_greeting)
+
+
+def test_reported_non_finding_is_caught():
+    """Observed live on a NEOXX draft: the scan found no ad platforms and the
+    model announced that to the recipient. True, useless, and it reveals the
+    letter as machine-assembled."""
+    text = CLEAN.replace(
+        "vaše tržby",
+        "zaznamenali sme, že nepoužívate žiadne reklamné platformy. Vaše tržby",
+    )
+    assert any(
+        "non-finding" in issue for issue in draft_style_issues(text)
+    )

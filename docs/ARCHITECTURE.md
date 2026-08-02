@@ -94,15 +94,25 @@ onboarding flow, flagged separately since that is a different, already-shipped c
 user types a prompt in apps/web
   -> POST /orchestrate (services/orchestrator)
   -> Orchestrator Agent (fast model, structured output) resolves { persona, region, industry, signals }
+  -> a hunts row records the goal: "requested_count qualified leads"
+  -> ranked selection from the registry pool (known website first, then filers, then unknowns)
   -> scraper registry lookup: only scrapers matching persona + signals are selected
   -> jobs written to scrape_jobs, credits pre-checked and reserved per job
-  -> workers execute jobs (registry pulls, website grading, ad-pixel detection, etc.)
+  -> workers execute jobs (registry pulls, website discovery, grading, ad-pixel detection)
+  -> a verified website enqueues the web scrapers that were waiting on it
+  -> when a lead settles, the hunt refills from the pool if it is still short of the goal
   -> raw facts land in extraction_facts (Step A of the RAG chain, code only, no LLM)
-  -> for each qualifying lead, Step B (draft model) drafts outreach from extraction_facts only
-  -> Step C (fast model) validates the draft against extraction_facts; on failure, retries with the
+
+user asks for a letter on a lead
+  -> POST /leads/{id}/draft charges and enqueues a draft_jobs row, returns 202
+  -> Step B (draft model) writes from extraction_facts only, plus the org's sender identity
+  -> Step C (fast model) validates the body against extraction_facts; on failure, retries with the
      unsupported claims named explicitly, up to 2 times, then falls back to a template-only send
+  -> the signature is appended by code from organization settings, never generated
   -> validated drafts and lead records appear in apps/web for review and outreach
 ```
 
 Every step that costs money (a scraper run, a draft-model call, a fast-model call) is metered through the
-credit middleware described in `BILLING.md` before it executes, not after.
+credit middleware described in `BILLING.md` before it executes, not after. Every model call is also
+recorded in `llm_calls` (model, tokens, latency, errors) so cost per lead and provider throttling are
+observable rather than inferred.

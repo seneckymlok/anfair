@@ -1,7 +1,5 @@
 "use client";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
 import { SCRAPER_LABELS, type ScrapeJobRow } from "@/lib/findings";
 
 export type ResearchingLead = {
@@ -31,16 +29,9 @@ export function ResearchPanel({
   leads: ResearchingLead[];
   hunts: HuntRow[];
 }) {
-  const router = useRouter();
   const active = hunts.filter((h) => h.status === "active");
   const exhausted = hunts.filter((h) => h.status === "exhausted");
   const live = leads.length > 0 || active.length > 0;
-
-  useEffect(() => {
-    if (!live) return;
-    const t = setInterval(() => router.refresh(), 3500);
-    return () => clearInterval(t);
-  }, [router, live]);
 
   if (!live) {
     return exhausted.length > 0 ? (

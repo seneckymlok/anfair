@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
+import { AutoRefresh } from "@/components/AutoRefresh";
 import { HuntForm } from "@/components/HuntForm";
 import { LeadRow, type Lead } from "@/components/LeadRow";
 import {
@@ -53,6 +54,7 @@ export default async function Home() {
         `id, status, priority_score, priority_flag, signals, lens_id, hunt_id, created_at, updated_at,
          companies(name, ico, country, website_url, website_verification),
          scrape_jobs(scraper_key, status, result, finished_at),
+         draft_jobs(status, error, created_at),
          drafts(id, draft_text, model, attempt_number, created_at)`,
       )
       .eq("org_id", membership.org_id)
@@ -123,6 +125,14 @@ export default async function Home() {
       }
     }
   }
+
+  // Anything still moving in the worker keeps the page polling: research in
+  // flight, a hunt still refilling, or a letter being written.
+  const drafting = ((leads ?? []) as unknown as Lead[]).some((l) =>
+    (l.draft_jobs ?? []).some(
+      (j) => j.status === "queued" || j.status === "running",
+    ),
+  );
 
   const huntRows: HuntRow[] = (hunts ?? []).map((h) => ({
     id: h.id as string,
@@ -196,6 +206,14 @@ export default async function Home() {
           </p>
           <HuntForm />
         </section>
+
+        <AutoRefresh
+          active={
+            researching.length > 0 ||
+            drafting ||
+            huntRows.some((h) => h.status === "active")
+          }
+        />
 
         {/* ── živý prieskum ── */}
         <ResearchPanel leads={researching} hunts={huntRows} />
