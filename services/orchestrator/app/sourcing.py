@@ -20,8 +20,15 @@ import httpx
 from .db import close_pool, get_pool
 
 CRUZ = "https://www.registeruz.sk/cruz-public/api"
-CURSOR_KEY = "registeruz_units"
+# Enumerating from unit id 0 walks 1991-vintage companies — a pool of corpses
+# (first live hunts surfaced firms in liquidation with no website and no
+# filings). Recently-*changed* units are companies actively filing today.
+# The cursor key carries the window so changing SINCE restarts cleanly instead
+# of resuming an enumeration with different semantics.
+SINCE = "2024-01-01"
+CURSOR_KEY = f"registeruz_units_{SINCE}"
 _KEEP_FORMS = {"112", "121"}  # s.r.o., a.s. — the shell-company filter
+_DEAD_MARKERS = ("v likvidácii", "v konkurze")
 
 
 async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
@@ -48,7 +55,7 @@ async def ingest(unit_count: int = 200) -> dict:
         while seen < unit_count:
             page = await _get(
                 client, "uctovne-jednotky",
-                **{"zmenene-od": "2000-01-01", "max-zaznamov": 100,
+                **{"zmenene-od": SINCE, "max-zaznamov": 100,
                    "pokracovat-za-id": last_id},
             )
             ids = page.get("id") or []
@@ -63,10 +70,13 @@ async def ingest(unit_count: int = 200) -> dict:
                 if isinstance(detail, Exception):
                     continue
                 seen += 1
+                name = detail.get("nazovUJ") or ""
                 if (
                     detail.get("pravnaForma") in _KEEP_FORMS
                     and detail.get("ico")
-                    and detail.get("nazovUJ")
+                    and name
+                    and not detail.get("datumZrusenia")
+                    and not any(m in name.lower() for m in _DEAD_MARKERS)
                 ):
                     await pool.execute(
                         """insert into companies

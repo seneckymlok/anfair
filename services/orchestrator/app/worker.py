@@ -111,6 +111,64 @@ async def _execute_job(job) -> None:
 
     await _finish(job["id"], "succeeded", result=result)
 
+    if key == "website_discovery":
+        # Never fails the (already succeeded) discovery job; a broken
+        # follow-up enqueue is logged, not propagated.
+        try:
+            await _after_website_discovery(job, result)
+        except Exception:
+            log.exception(
+                "website_discovery follow-up enqueue failed for lead %s",
+                job["lead_id"],
+            )
+
+
+async def _after_website_discovery(job, result: dict) -> None:
+    """Persist the verified url onto the shared company row, then enqueue (and
+    bill) the url-dependent scrapers this hunt asked for. Runs before the
+    lead's completion check in run_job, so scoring waits for the follow-ups.
+
+    A no-result discovery (website_url null) still stamps website_checked_at —
+    "we looked and found nothing verifiable" is itself information."""
+    pool = await get_pool()
+    url = result.get("website_url")
+    await pool.execute(
+        """update companies c
+           set website_url = coalesce(c.website_url, $2),
+               website_verification = coalesce(c.website_verification, $3),
+               website_checked_at = now()
+           from leads l
+           where l.id = $1 and c.id = l.company_id""",
+        job["lead_id"], url, result.get("verification"),
+    )
+    if not url:
+        return
+
+    for key in (job["params"] or {}).get("follow_up_scrapers", []):
+        if key not in SCRAPERS:
+            continue
+        job_id = await pool.fetchval(
+            """insert into scrape_jobs
+                 (org_id, lead_id, scraper_key, params, credits_deducted)
+               values ($1, $2, $3, $4, false)
+               returning id""",
+            job["org_id"], job["lead_id"], key, {"url": url},
+        )
+        try:
+            await credits.deduct(
+                job["org_id"], f"scrape.{key}", "scrape_job", job_id
+            )
+        except credits.InsufficientCredits:
+            await pool.execute("delete from scrape_jobs where id = $1", job_id)
+            log.info(
+                "follow-up %s for lead %s dropped: insufficient credits",
+                key, job["lead_id"],
+            )
+            continue
+        await pool.execute(
+            "update scrape_jobs set credits_deducted = true where id = $1", job_id
+        )
+
 
 async def poll_once(batch_size: int | None = None) -> int:
     """Claim and run up to batch_size jobs; returns how many were claimed."""

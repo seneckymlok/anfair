@@ -239,6 +239,8 @@ export async function proposeTargets(
     .select("id, ico, name")
     .eq("source", "registeruz_ingest")
     .eq("country", "SK")
+    .not("name", "ilike", "%likvid%")
+    .not("name", "ilike", "%konkurz%")
     .order("updated_at", { ascending: false })
     .limit(50);
 

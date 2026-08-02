@@ -11,6 +11,7 @@ from .ad_pixel import ad_pixel_detect
 from .financial_growth import financial_growth
 from .registry_lookup import registry_lookup
 from .tech_failure import tech_failure_grade
+from .website_discovery import website_discovery
 
 Scraper = Callable[[dict], Awaitable[dict]]
 
@@ -19,4 +20,10 @@ SCRAPERS: dict[str, Scraper] = {
     "ad_pixel_detect": ad_pixel_detect,
     "financial_growth": financial_growth,
     "tech_failure_grade": tech_failure_grade,
+    "website_discovery": website_discovery,
 }
+
+# Scrapers that need a website URL — dispatched directly when the target
+# already has one, or enqueued by the worker as follow-ups the moment
+# website_discovery verifies one.
+URL_SCRAPERS = ("ad_pixel_detect", "tech_failure_grade")

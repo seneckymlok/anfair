@@ -27,7 +27,7 @@ from .auth import Identity, get_identity
 from .credits import require_credits
 from .db import close_pool, get_pool
 from .llm import LLMNotConfigured
-from .scrapers import SCRAPERS
+from .scrapers import SCRAPERS, URL_SCRAPERS
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("anfair.api")
@@ -170,6 +170,7 @@ async def orchestrate(
                 from companies c
                 where c.country = $2
                   and c.source = 'registeruz_ingest'
+                  and c.name !~* 'v likvid|v konkurz'
                   {nace_clause}
                   and not exists (select 1 from leads l
                                   where l.org_id = $1 and l.company_id = c.id)
@@ -220,6 +221,23 @@ async def orchestrate(
                    returning id""",
                 target.country, target.ico, target.name or target.ico,
             )
+            # A url can come from the target (user-pasted, persisted for
+            # everyone) or from a previous discovery run by any org —
+            # companies is the shared registry layer, so a website found once
+            # is a website known forever.
+            if target.url:
+                await conn.execute(
+                    """update companies
+                       set website_url = coalesce(website_url, $2),
+                           website_checked_at = coalesce(website_checked_at, now())
+                       where id = $1""",
+                    company_id, target.url,
+                )
+                target_url = target.url
+            else:
+                target_url = await conn.fetchval(
+                    "select website_url from companies where id = $1", company_id
+                )
             # The org's do-not-contact registry is absolute: no lead, no jobs,
             # no credits spent on a company they've sworn off.
             dnc = await conn.fetchval(
@@ -243,23 +261,47 @@ async def orchestrate(
             if stopped_early:
                 continue
 
+            discovery_available = (
+                "website_discovery" in lens["scraper_keys"]
+                and "website_discovery" not in jobs_skipped
+            )
             for key in lens["scraper_keys"]:
                 if key in jobs_skipped:
                     continue
-                if key in ("ad_pixel_detect", "tech_failure_grade") and not target.url:
-                    jobs_skipped.setdefault(key, "target has no url")
-                    continue
-                if key == "financial_growth" and target.country != "SK":
+                if key == "website_discovery":
+                    if target_url:
+                        # Not recorded in jobs_skipped: per-target, and a known
+                        # url is success, not a gap worth reporting.
+                        continue
+                    params = {
+                        "country": target.country,
+                        "ico": target.ico,
+                        "name": target.name or target.ico,
+                        # The worker enqueues (and bills) these the moment a
+                        # url is verified; decided here so the lens stays the
+                        # single source of which signals were asked for.
+                        "follow_up_scrapers": [
+                            k for k in lens["scraper_keys"]
+                            if k in URL_SCRAPERS and k in SCRAPERS
+                        ],
+                    }
+                elif key in URL_SCRAPERS:
+                    if not target_url:
+                        jobs_skipped.setdefault(
+                            key,
+                            "runs after website_discovery finds a url"
+                            if discovery_available
+                            else "target has no url",
+                        )
+                        continue
+                    params = {"url": target_url}
+                elif key == "financial_growth" and target.country != "SK":
                     jobs_skipped.setdefault(
                         key, "SK only (CZ has no free structured financials)"
                     )
                     continue
-
-                params = (
-                    {"country": target.country, "ico": target.ico}
-                    if key in ("registry_lookup", "financial_growth")
-                    else {"url": target.url}
-                )
+                else:
+                    params = {"country": target.country, "ico": target.ico}
 
                 job_id = await conn.fetchval(
                     """insert into scrape_jobs
