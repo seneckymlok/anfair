@@ -1,0 +1,200 @@
+"""Candidate selection and job dispatch, shared by /orchestrate and the
+worker's hunt-refill loop.
+
+Selection is ranked, not random. The pool accumulates knowledge over time
+(discovered websites, statement counts recorded at ingest), and the ranking
+spends it: companies with a proven website first, then companies with enough
+filed statements to even measure growth, then true unknowns; companies the
+pool already knows to be fully thin (web checked and none, fewer than two
+statements) are excluded outright — researching them again buys nothing.
+"""
+
+import logging
+
+from . import credits
+from .db import get_pool
+from .scrapers import SCRAPERS, URL_SCRAPERS
+
+log = logging.getLogger("anfair.dispatch")
+
+
+async def select_candidates(
+    db, org_id, region: str, nace_prefixes: list[str], count: int
+) -> list[dict]:
+    """Next-best untouched companies for this org. `db` is any asyncpg
+    executor (pool or connection), so refill can run inside a transaction."""
+    nace_clause = ""
+    params: list = [org_id, region]
+    if nace_prefixes:
+        patterns = [f"{p.rstrip('%')}%" for p in nace_prefixes]
+        params.append(patterns)
+        nace_clause = f"and c.nace_code like any(${len(params)})"
+    params.append(count)
+    rows = await db.fetch(
+        f"""select c.country, c.ico, c.name
+            from companies c
+            where c.country = $2
+              and c.source = 'registeruz_ingest'
+              and c.name !~* 'v likvid|v konkurz'
+              and not (
+                c.website_checked_at is not null and c.website_url is null
+                and coalesce((c.raw->>'statement_count')::int, 1) < 2
+              )
+              {nace_clause}
+              and not exists (select 1 from leads l
+                              where l.org_id = $1 and l.company_id = c.id)
+              and not exists (select 1 from do_not_contact d
+                              where d.org_id = $1 and d.company_id = c.id)
+            order by
+              (c.website_url is not null) desc,
+              (coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc,
+              (c.website_checked_at is null) desc,
+              c.updated_at desc
+            limit ${len(params)}""",
+        *params,
+    )
+    return [dict(r) for r in rows]
+
+
+async def dispatch_targets(
+    conn,
+    org_id,
+    lens,
+    targets: list[dict],
+    hunt_id=None,
+) -> dict:
+    """Create leads + paid jobs for targets (dicts with country/ico/name/url).
+    Returns the stats /orchestrate reports. Billing contract unchanged: a job
+    row exists before its deduction; insufficient credits deletes the job and
+    stops dispatching ('no partial charges, no orphan spend')."""
+    leads_created = 0
+    jobs_enqueued: dict[str, int] = {}
+    jobs_skipped: dict[str, str] = {}
+    stopped_early = False
+    targets_skipped_dnc = 0
+
+    for key in lens["scraper_keys"]:
+        if key not in SCRAPERS:
+            jobs_skipped[key] = "not implemented yet"
+
+    for target in targets:
+        company_id = await conn.fetchval(
+            """insert into companies (country, ico, name, source)
+               values ($1, $2, $3, 'orchestrate')
+               on conflict (country, ico) do update set updated_at = now()
+               returning id""",
+            target["country"], target["ico"], target.get("name") or target["ico"],
+        )
+        # A url can come from the target (user-pasted, persisted for everyone)
+        # or from a previous discovery run by any org — companies is the
+        # shared registry layer.
+        if target.get("url"):
+            await conn.execute(
+                """update companies
+                   set website_url = coalesce(website_url, $2),
+                       website_checked_at = coalesce(website_checked_at, now())
+                   where id = $1""",
+                company_id, target["url"],
+            )
+            target_url = target["url"]
+        else:
+            target_url = await conn.fetchval(
+                "select website_url from companies where id = $1", company_id
+            )
+
+        # The org's do-not-contact registry is absolute.
+        dnc = await conn.fetchval(
+            """select 1 from do_not_contact
+               where org_id = $1 and company_id = $2""",
+            org_id, company_id,
+        )
+        if dnc:
+            targets_skipped_dnc += 1
+            continue
+        lead_id = await conn.fetchval(
+            """insert into leads (org_id, company_id, lens_id, hunt_id, status)
+               values ($1, $2, $3, $4, 'new')
+               on conflict (org_id, company_id, lens_id) do update
+                 set updated_at = now()
+               returning id""",
+            org_id, company_id, lens["id"], hunt_id,
+        )
+        leads_created += 1
+
+        if stopped_early:
+            continue
+
+        discovery_available = (
+            "website_discovery" in lens["scraper_keys"]
+            and "website_discovery" not in jobs_skipped
+        )
+        for key in lens["scraper_keys"]:
+            if key in jobs_skipped:
+                continue
+            if key == "website_discovery":
+                if target_url:
+                    continue
+                params = {
+                    "country": target["country"],
+                    "ico": target["ico"],
+                    "name": target.get("name") or target["ico"],
+                    "follow_up_scrapers": [
+                        k for k in lens["scraper_keys"]
+                        if k in URL_SCRAPERS and k in SCRAPERS
+                    ],
+                }
+            elif key in URL_SCRAPERS:
+                if not target_url:
+                    jobs_skipped.setdefault(
+                        key,
+                        "runs after website_discovery finds a url"
+                        if discovery_available
+                        else "target has no url",
+                    )
+                    continue
+                params = {"url": target_url}
+            elif key == "financial_growth" and target["country"] != "SK":
+                jobs_skipped.setdefault(
+                    key, "SK only (CZ has no free structured financials)"
+                )
+                continue
+            else:
+                params = {"country": target["country"], "ico": target["ico"]}
+
+            job_id = await conn.fetchval(
+                """insert into scrape_jobs
+                     (org_id, lead_id, scraper_key, params, credits_deducted)
+                   values ($1, $2, $3, $4, false)
+                   returning id""",
+                org_id, lead_id, key, params,
+            )
+            try:
+                await credits.deduct(
+                    org_id, f"scrape.{key}", "scrape_job", job_id
+                )
+            except credits.InsufficientCredits:
+                await conn.execute(
+                    "delete from scrape_jobs where id = $1", job_id
+                )
+                stopped_early = True
+                break
+            await conn.execute(
+                "update scrape_jobs set credits_deducted = true where id = $1",
+                job_id,
+            )
+            jobs_enqueued[key] = jobs_enqueued.get(key, 0) + 1
+
+    if hunt_id is not None and targets:
+        await conn.execute(
+            """update hunts set tried_count = tried_count + $2, updated_at = now()
+               where id = $1""",
+            hunt_id, len(targets),
+        )
+
+    return {
+        "leads_created": leads_created,
+        "jobs_enqueued": jobs_enqueued,
+        "jobs_skipped": jobs_skipped,
+        "stopped_early": stopped_early,
+        "targets_skipped_dnc": targets_skipped_dnc,
+    }

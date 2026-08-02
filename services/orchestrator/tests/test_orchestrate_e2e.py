@@ -269,7 +269,10 @@ async def test_prompt_only_hunt_selects_from_pool(monkeypatch):
             persona="performance_marketer", region="SK",
             industry_keywords=["software"],
             required_signals=["financial_growth"],
-            nace_prefixes=["62"], target_count=2,
+            # NACE 99 (extraterritorial orgs) is practically absent from the
+            # real ingested pool, so ranked selection can't be perturbed by
+            # whatever genuine companies the dev database has accumulated.
+            nace_prefixes=["99"], target_count=2,
         )
 
     monkeypatch.setattr(app_main, "resolve_lens_request", fake_resolve)
@@ -288,9 +291,9 @@ async def test_prompt_only_hunt_selects_from_pool(monkeypatch):
     # is already this org's lead and must NOT be re-selected.
     ids = {}
     for ico, name, nace in [
-        ("60000001", "Softy One s.r.o.", "62010"),
-        ("60000002", "Softy Two s.r.o.", "62090"),
-        ("60000003", "Softy Three s.r.o.", "62020"),
+        ("60000001", "Softy One s.r.o.", "99010"),
+        ("60000002", "Softy Two s.r.o.", "99090"),
+        ("60000003", "Softy Three s.r.o.", "99020"),
         ("60000004", "Shop One s.r.o.", "47910"),
     ]:
         ids[ico] = await pool.fetchval(

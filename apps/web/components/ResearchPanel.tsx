@@ -10,19 +10,51 @@ export type ResearchingLead = {
   jobs: ScrapeJobRow[];
 };
 
+export type HuntRow = {
+  id: string;
+  requested_count: number;
+  status: string;
+  tried_count: number;
+  qualified: number;
+};
+
 /** The deep-search moment: while any lead still has jobs queued or running,
  * its card lives here, checks ticking off one by one, and only graduates to
- * the results list when everything settled and the score is final. Mounted
- * only while research is live; polls by refreshing the server component. */
-export function ResearchPanel({ leads }: { leads: ResearchingLead[] }) {
+ * the results list when everything settled and the score is final. A hunt is
+ * a goal, not a batch: the engine keeps refilling from the pool until the
+ * requested number of qualified leads exists, so the panel stays mounted (and
+ * polling) while any hunt is still active, even between refill batches. */
+export function ResearchPanel({
+  leads,
+  hunts,
+}: {
+  leads: ResearchingLead[];
+  hunts: HuntRow[];
+}) {
   const router = useRouter();
+  const active = hunts.filter((h) => h.status === "active");
+  const exhausted = hunts.filter((h) => h.status === "exhausted");
+  const live = leads.length > 0 || active.length > 0;
 
   useEffect(() => {
+    if (!live) return;
     const t = setInterval(() => router.refresh(), 3500);
     return () => clearInterval(t);
-  }, [router]);
+  }, [router, live]);
 
-  if (leads.length === 0) return null;
+  if (!live) {
+    return exhausted.length > 0 ? (
+      <p className="mt-8 text-center text-[13px] text-faint">
+        Registrový fond je pre zadané kritériá vyčerpaný (
+        {exhausted[0].qualified} z {exhausted[0].requested_count} kvalitných
+        leadov, preverených {exhausted[0].tried_count} firiem). Skúste širšie
+        zadanie, databáza sa priebežne rozširuje.
+      </p>
+    ) : null;
+  }
+
+  const goal = active.reduce((n, h) => n + h.requested_count, 0);
+  const qualified = active.reduce((n, h) => n + h.qualified, 0);
 
   return (
     <section className="mt-12">
@@ -32,10 +64,17 @@ export function ResearchPanel({ leads }: { leads: ResearchingLead[] }) {
           <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-lime" />
         </span>
         <h2 className="font-serif text-2xl text-ink">Prebieha hĺbkový prieskum</h2>
-        <span className="text-[13px] text-faint">
-          {leads.length} {leads.length === 1 ? "firma" : leads.length < 5 ? "firmy" : "firiem"}
-        </span>
+        {goal > 0 && (
+          <span className="text-[13px] text-faint">
+            cieľ {goal} kvalitných leadov · zatiaľ {qualified}
+          </span>
+        )}
       </div>
+      {leads.length === 0 && (
+        <p className="mb-4 px-1 text-[13px] text-muted">
+          Vyberám ďalšie firmy z registrového fondu…
+        </p>
+      )}
 
       <ul className="grid gap-3 sm:grid-cols-2">
         {leads.map((lead) => {

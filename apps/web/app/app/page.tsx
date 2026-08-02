@@ -3,7 +3,11 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
 import { HuntForm } from "@/components/HuntForm";
 import { LeadRow, type Lead } from "@/components/LeadRow";
-import { ResearchPanel, type ResearchingLead } from "@/components/ResearchPanel";
+import {
+  ResearchPanel,
+  type HuntRow,
+  type ResearchingLead,
+} from "@/components/ResearchPanel";
 import { Logo, Wordmark } from "@/components/Logo";
 import { isThin, pendingJobs } from "@/lib/findings";
 
@@ -23,31 +27,44 @@ export default async function Home() {
     (membership.organizations as unknown as { name: string } | null)?.name ??
     "Vaša organizácia";
 
-  const [{ data: wallet }, { data: leads }, { data: lenses }, { data: plans }] =
-    await Promise.all([
-      supabase
-        .from("internal_wallets")
-        .select("balance_credits")
-        .eq("org_id", membership.org_id)
-        .maybeSingle(),
-      supabase
-        .from("leads")
-        .select(
-          `id, status, priority_score, priority_flag, signals, lens_id, created_at, updated_at,
-           companies(name, ico, country, website_url, website_verification),
-           scrape_jobs(scraper_key, status, result, finished_at),
-           drafts(id, draft_text, model, attempt_number, created_at)`,
-        )
-        .eq("org_id", membership.org_id)
-        .order("priority_score", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(50),
-      supabase.from("lenses").select("id, signal_weights, priority_threshold"),
-      supabase
-        .from("subscription_plans")
-        .select("name, monthly_credits, price_eur_month")
-        .order("price_eur_month"),
-    ]);
+  const recentIso = new Date(Date.now() - 15 * 60_000).toISOString();
+  const [
+    { data: wallet },
+    { data: leads },
+    { data: lenses },
+    { data: hunts },
+    { data: plans },
+  ] = await Promise.all([
+    supabase
+      .from("internal_wallets")
+      .select("balance_credits")
+      .eq("org_id", membership.org_id)
+      .maybeSingle(),
+    supabase
+      .from("leads")
+      .select(
+        `id, status, priority_score, priority_flag, signals, lens_id, hunt_id, created_at, updated_at,
+         companies(name, ico, country, website_url, website_verification),
+         scrape_jobs(scraper_key, status, result, finished_at),
+         drafts(id, draft_text, model, attempt_number, created_at)`,
+      )
+      .eq("org_id", membership.org_id)
+      .order("priority_score", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(50),
+    supabase.from("lenses").select("id, signal_weights, priority_threshold"),
+    supabase
+      .from("hunts")
+      .select("id, requested_count, status, tried_count, updated_at")
+      .eq("org_id", membership.org_id)
+      .or(`status.eq.active,updated_at.gte.${recentIso}`)
+      .order("created_at", { ascending: false })
+      .limit(5),
+    supabase
+      .from("subscription_plans")
+      .select("name, monthly_credits, price_eur_month")
+      .order("price_eur_month"),
+  ]);
 
   const balance = wallet?.balance_credits ?? 0;
   const lensById = new Map(
@@ -66,9 +83,11 @@ export default async function Home() {
   const researching: ResearchingLead[] = [];
   const results: Lead[] = [];
   const thin: Lead[] = [];
+  const qualifiedByHunt = new Map<string, number>();
 
   for (const raw of (leads ?? []) as unknown as (Lead & {
     lens_id: string | null;
+    hunt_id: string | null;
   })[]) {
     const lead: Lead = {
       ...raw,
@@ -89,8 +108,22 @@ export default async function Home() {
       thin.push(lead);
     } else {
       results.push(lead);
+      if (raw.hunt_id) {
+        qualifiedByHunt.set(
+          raw.hunt_id,
+          (qualifiedByHunt.get(raw.hunt_id) ?? 0) + 1,
+        );
+      }
     }
   }
+
+  const huntRows: HuntRow[] = (hunts ?? []).map((h) => ({
+    id: h.id as string,
+    requested_count: h.requested_count as number,
+    status: h.status as string,
+    tried_count: h.tried_count as number,
+    qualified: qualifiedByHunt.get(h.id as string) ?? 0,
+  }));
 
   const hasLeads = results.length > 0;
 
@@ -149,7 +182,7 @@ export default async function Home() {
         </section>
 
         {/* ── živý prieskum ── */}
-        <ResearchPanel leads={researching} />
+        <ResearchPanel leads={researching} hunts={huntRows} />
 
         {/* ── výsledková tabuľa ── */}
         {showAnalytics && (

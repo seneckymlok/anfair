@@ -78,17 +78,26 @@ async def ingest(unit_count: int = 200) -> dict:
                     and not detail.get("datumZrusenia")
                     and not any(m in name.lower() for m in _DEAD_MARKERS)
                 ):
+                    # statement_count: how many financial statements this unit
+                    # has filed — free from the detail we already fetched.
+                    # Selection ranks 2+ (growth is measurable) above unknowns.
+                    hints = {
+                        "statement_count": len(
+                            detail.get("idUctovnychZavierok") or []
+                        )
+                    }
                     await pool.execute(
                         """insert into companies
-                             (country, ico, name, nace_code, region, source)
-                           values ('SK', $1, $2, $3, $4, 'registeruz_ingest')
+                             (country, ico, name, nace_code, region, source, raw)
+                           values ('SK', $1, $2, $3, $4, 'registeruz_ingest', $5)
                            on conflict (country, ico) do update
                              set name = excluded.name,
                                  nace_code = excluded.nace_code,
                                  region = excluded.region,
+                                 raw = companies.raw || excluded.raw,
                                  updated_at = now()""",
                         detail["ico"], detail["nazovUJ"],
-                        detail.get("skNace"), detail.get("kraj"),
+                        detail.get("skNace"), detail.get("kraj"), hints,
                     )
                     kept += 1
 

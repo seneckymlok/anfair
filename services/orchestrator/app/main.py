@@ -21,13 +21,12 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import credits, rag, worker
+from . import credits, dispatch, rag, worker
 from .agent import LensRequest, resolve_lens_request
 from .auth import Identity, get_identity
 from .credits import require_credits
 from .db import close_pool, get_pool
 from .llm import LLMNotConfigured
-from .scrapers import SCRAPERS, URL_SCRAPERS
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("anfair.api")
@@ -88,6 +87,9 @@ class OrchestrateResponse(BaseModel):
     lens_request: LensRequest
     lens_id: str
     lens_name: str
+    # Set for auto-selected hunts: the goal contract the worker keeps filling.
+    hunt_id: str | None = None
+    requested_count: int | None = None
     leads_created: int
     jobs_enqueued: dict[str, int]
     jobs_skipped: dict[str, str]
@@ -151,180 +153,53 @@ async def orchestrate(
     lens = await _match_lens(identity.org_id, lens_request)
 
     pool = await get_pool()
-    targets = body.targets
+    targets = [t.model_dump() for t in body.targets] if body.targets else []
     auto_selected = False
-    if not targets:
-        # Deterministic selection: the agent only classified (region, NACE,
-        # count); companies come from the registry-fed pool, minus everything
-        # this org already has as a lead or has sworn off. No LLM invents
-        # a company here — every target is a traceable registry row.
-        nace_clause = ""
-        params: list = [identity.org_id, lens_request.region]
-        if lens_request.nace_prefixes:
-            patterns = [f"{p.rstrip('%')}%" for p in lens_request.nace_prefixes]
-            params.append(patterns)
-            nace_clause = f"and c.nace_code like any(${len(params)})"
-        params.append(lens_request.target_count)
-        rows = await pool.fetch(
-            f"""select c.country, c.ico, c.name
-                from companies c
-                where c.country = $2
-                  and c.source = 'registeruz_ingest'
-                  and c.name !~* 'v likvid|v konkurz'
-                  {nace_clause}
-                  and not exists (select 1 from leads l
-                                  where l.org_id = $1 and l.company_id = c.id)
-                  and not exists (select 1 from do_not_contact d
-                                  where d.org_id = $1 and d.company_id = c.id)
-                order by c.updated_at desc
-                limit ${len(params)}""",
-            *params,
-        )
-        if not rows:
-            await credits.refund(identity.org_id, "ai.orchestrator_parse")
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "error": "no_matching_companies",
-                    "message": (
-                        "The registry pool has no untouched companies matching "
-                        f"{lens_request.region}"
-                        + (f" / NACE {','.join(lens_request.nace_prefixes)}"
-                           if lens_request.nace_prefixes else "")
-                        + " yet. Paste targets or widen the hunt."
-                    ),
-                },
-            )
-        targets = [
-            Target(country=r["country"], ico=r["ico"], name=r["name"])
-            for r in rows
-        ]
-        auto_selected = True
-    leads_created = 0
-    jobs_enqueued: dict[str, int] = {}
-    jobs_skipped: dict[str, str] = {}
-    stopped_early = False
-    targets_skipped_dnc = 0
-
-    # Skip decisions are made once, before spending anything: a scraper must be
-    # implemented, and each target must carry the params it needs.
-    for key in lens["scraper_keys"]:
-        if key not in SCRAPERS:
-            jobs_skipped[key] = "not implemented yet"
+    hunt_id = None
 
     async with pool.acquire() as conn:
-        for target in targets:
-            company_id = await conn.fetchval(
-                """insert into companies (country, ico, name, source)
-                   values ($1, $2, $3, 'orchestrate')
-                   on conflict (country, ico) do update set updated_at = now()
+        if not targets:
+            # Deterministic, ranked selection: the agent only classified
+            # (region, NACE, count); companies come from the registry-fed
+            # pool via dispatch.select_candidates. No LLM invents a company.
+            targets = await dispatch.select_candidates(
+                conn, identity.org_id, lens_request.region,
+                lens_request.nace_prefixes, lens_request.target_count,
+            )
+            if not targets:
+                await credits.refund(identity.org_id, "ai.orchestrator_parse")
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": "no_matching_companies",
+                        "message": (
+                            "V registrovom fonde nie sú žiadne neoslovené firmy pre "
+                            f"{lens_request.region}"
+                            + (f" / NACE {','.join(lens_request.nace_prefixes)}"
+                               if lens_request.nace_prefixes else "")
+                            + ". Vložte ciele ručne alebo rozšírte zadanie."
+                        ),
+                    },
+                )
+            auto_selected = True
+            # The hunt contract: requested_count qualified leads. The worker
+            # refills from the pool every time research settles short of it.
+            hunt_id = await conn.fetchval(
+                """insert into hunts
+                     (org_id, lens_id, prompt, requested_count, criteria)
+                   values ($1, $2, $3, $4, $5)
                    returning id""",
-                target.country, target.ico, target.name or target.ico,
+                identity.org_id, lens["id"], body.prompt,
+                lens_request.target_count,
+                {
+                    "region": lens_request.region,
+                    "nace_prefixes": lens_request.nace_prefixes,
+                },
             )
-            # A url can come from the target (user-pasted, persisted for
-            # everyone) or from a previous discovery run by any org —
-            # companies is the shared registry layer, so a website found once
-            # is a website known forever.
-            if target.url:
-                await conn.execute(
-                    """update companies
-                       set website_url = coalesce(website_url, $2),
-                           website_checked_at = coalesce(website_checked_at, now())
-                       where id = $1""",
-                    company_id, target.url,
-                )
-                target_url = target.url
-            else:
-                target_url = await conn.fetchval(
-                    "select website_url from companies where id = $1", company_id
-                )
-            # The org's do-not-contact registry is absolute: no lead, no jobs,
-            # no credits spent on a company they've sworn off.
-            dnc = await conn.fetchval(
-                """select 1 from do_not_contact
-                   where org_id = $1 and company_id = $2""",
-                identity.org_id, company_id,
-            )
-            if dnc:
-                targets_skipped_dnc += 1
-                continue
-            lead_id = await conn.fetchval(
-                """insert into leads (org_id, company_id, lens_id, status)
-                   values ($1, $2, $3, 'new')
-                   on conflict (org_id, company_id, lens_id) do update
-                     set updated_at = now()
-                   returning id""",
-                identity.org_id, company_id, lens["id"],
-            )
-            leads_created += 1
 
-            if stopped_early:
-                continue
-
-            discovery_available = (
-                "website_discovery" in lens["scraper_keys"]
-                and "website_discovery" not in jobs_skipped
-            )
-            for key in lens["scraper_keys"]:
-                if key in jobs_skipped:
-                    continue
-                if key == "website_discovery":
-                    if target_url:
-                        # Not recorded in jobs_skipped: per-target, and a known
-                        # url is success, not a gap worth reporting.
-                        continue
-                    params = {
-                        "country": target.country,
-                        "ico": target.ico,
-                        "name": target.name or target.ico,
-                        # The worker enqueues (and bills) these the moment a
-                        # url is verified; decided here so the lens stays the
-                        # single source of which signals were asked for.
-                        "follow_up_scrapers": [
-                            k for k in lens["scraper_keys"]
-                            if k in URL_SCRAPERS and k in SCRAPERS
-                        ],
-                    }
-                elif key in URL_SCRAPERS:
-                    if not target_url:
-                        jobs_skipped.setdefault(
-                            key,
-                            "runs after website_discovery finds a url"
-                            if discovery_available
-                            else "target has no url",
-                        )
-                        continue
-                    params = {"url": target_url}
-                elif key == "financial_growth" and target.country != "SK":
-                    jobs_skipped.setdefault(
-                        key, "SK only (CZ has no free structured financials)"
-                    )
-                    continue
-                else:
-                    params = {"country": target.country, "ico": target.ico}
-
-                job_id = await conn.fetchval(
-                    """insert into scrape_jobs
-                         (org_id, lead_id, scraper_key, params, credits_deducted)
-                       values ($1, $2, $3, $4, false)
-                       returning id""",
-                    identity.org_id, lead_id, key, params,
-                )
-                try:
-                    await credits.deduct(
-                        identity.org_id, f"scrape.{key}", "scrape_job", job_id
-                    )
-                except credits.InsufficientCredits:
-                    await conn.execute(
-                        "delete from scrape_jobs where id = $1", job_id
-                    )
-                    stopped_early = True
-                    break
-                await conn.execute(
-                    "update scrape_jobs set credits_deducted = true where id = $1",
-                    job_id,
-                )
-                jobs_enqueued[key] = jobs_enqueued.get(key, 0) + 1
+        stats = await dispatch.dispatch_targets(
+            conn, identity.org_id, lens, targets, hunt_id=hunt_id,
+        )
 
     balance = await pool.fetchval(
         "select balance_credits from internal_wallets where org_id = $1",
@@ -335,13 +210,17 @@ async def orchestrate(
         lens_request=lens_request,
         lens_id=str(lens["id"]),
         lens_name=lens["name"],
-        leads_created=leads_created,
-        jobs_enqueued=jobs_enqueued,
-        jobs_skipped=jobs_skipped,
-        stopped_early_insufficient_credits=stopped_early,
-        targets_skipped_dnc=targets_skipped_dnc,
+        hunt_id=str(hunt_id) if hunt_id else None,
+        requested_count=lens_request.target_count if auto_selected else None,
+        leads_created=stats["leads_created"],
+        jobs_enqueued=stats["jobs_enqueued"],
+        jobs_skipped=stats["jobs_skipped"],
+        stopped_early_insufficient_credits=stats["stopped_early"],
+        targets_skipped_dnc=stats["targets_skipped_dnc"],
         auto_selected=auto_selected,
-        selected_companies=[t.name or t.ico for t in targets] if auto_selected else [],
+        selected_companies=(
+            [t.get("name") or t["ico"] for t in targets] if auto_selected else []
+        ),
         credit_balance=balance,
     )
 
