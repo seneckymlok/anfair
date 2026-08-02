@@ -18,8 +18,10 @@ import asyncio
 import json
 import logging
 import random
+import time
 from typing import Literal, Protocol
 
+from . import telemetry
 from .config import get_settings
 
 log = logging.getLogger("anfair.llm")
@@ -28,9 +30,20 @@ Role = Literal["draft", "fast"]
 
 DEFAULT_MODELS: dict[str, dict[str, str]] = {
     "anthropic": {"draft": "claude-opus-4-8", "fast": "claude-haiku-4-5"},
-    # 2.5-era models 404 for API keys created after mid-2026 ("no longer
-    # available to new users"); these are the current pinned equivalents.
-    "gemini": {"draft": "gemini-3.5-flash", "fast": "gemini-3.1-flash-lite"},
+    # gemini-2.5-flash-lite 404s for keys created after mid-2026 ("no longer
+    # available to new users"), so the pinned pair avoids it. gemini-3.5-flash
+    # is deliberately NOT the default draft model: its free tier allows only
+    # 20 requests per DAY, which one afternoon of testing exhausts.
+    "gemini": {"draft": "gemini-2.5-flash", "fast": "gemini-3.1-flash-lite"},
+}
+
+# When a model's daily free-tier quota runs out, the work still has to happen.
+# Ordered alternates per role, tried in sequence; quality degrades before the
+# product does. Only models verified to accept our config (thinking_budget=0,
+# schema-constrained decoding) belong here — the *-latest aliases reject it.
+GEMINI_FALLBACKS: dict[str, list[str]] = {
+    "draft": ["gemini-3.1-flash-lite"],
+    "fast": ["gemini-2.5-flash"],
 }
 
 
@@ -60,23 +73,72 @@ class LLMProvider(Protocol):
 
 
 class _BaseProvider:
+    name = "unknown"
+
     def __init__(self, models: dict[str, str]):
         self._models = models
 
     def model_for(self, role: Role) -> str:
         return self._models[role]
 
+    @staticmethod
+    def _usage(response) -> tuple[int | None, int | None]:
+        return None, None
+
+    async def _record(
+        self, *, role: Role, model: str, started: float,
+        response=None, error: BaseException | None = None,
+    ) -> None:
+        """One telemetry row per provider attempt, so a call that succeeded
+        only after two 429s is visible as two errors and one success rather
+        than as one mysteriously slow request."""
+        input_tokens, output_tokens = (
+            self._usage(response) if response is not None else (None, None)
+        )
+        await telemetry.record(
+            provider=self.name,
+            model=model,
+            role=role,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            status="error" if error is not None else "ok",
+            error=f"{type(error).__name__}: {error}" if error is not None else None,
+        )
+
 
 class AnthropicProvider(_BaseProvider):
+    name = "anthropic"
+
     def __init__(self, api_key: str, models: dict[str, str]):
         super().__init__(models)
         from anthropic import AsyncAnthropic
 
         self._client = AsyncAnthropic(api_key=api_key)
 
+    @staticmethod
+    def _usage(response) -> tuple[int | None, int | None]:
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            return None, None
+        return getattr(usage, "input_tokens", None), getattr(
+            usage, "output_tokens", None
+        )
+
+    async def _create(self, *, role: Role, **kwargs):
+        model = self.model_for(role)
+        started = time.perf_counter()
+        try:
+            response = await self._client.messages.create(model=model, **kwargs)
+        except BaseException as exc:
+            await self._record(role=role, model=model, started=started, error=exc)
+            raise
+        await self._record(role=role, model=model, started=started, response=response)
+        return response
+
     async def generate_text(self, *, role, system, user, max_tokens):
-        response = await self._client.messages.create(
-            model=self.model_for(role),
+        response = await self._create(
+            role=role,
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": user}],
@@ -96,8 +158,8 @@ class AnthropicProvider(_BaseProvider):
         }
         if strict:
             tool["strict"] = True
-        response = await self._client.messages.create(
-            model=self.model_for(role),
+        response = await self._create(
+            role=role,
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": user}],
@@ -110,12 +172,74 @@ class AnthropicProvider(_BaseProvider):
         return dict(tool_use.input)
 
 
+class _RateLimiter:
+    """Per-model minimum spacing between requests.
+
+    Free-tier quotas are per minute per model (15 RPM on flash-lite, 10 on
+    flash as of 2026-08), and they are enforced on arrival, not on average:
+    a burst of four concurrent calls 429s even when the minute's budget is
+    untouched. Backoff alone turns that into a retry storm where every waiter
+    wakes at once and collides again, which is exactly what a 60-call eval
+    run produced. Spacing requests at the source makes the limit a queue.
+
+    Serialized per model behind a lock, so waiters proceed in arrival order.
+    """
+
+    def __init__(self, rpm_by_model: dict[str, int], default_rpm: int):
+        self._rpm = rpm_by_model
+        self._default = default_rpm
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._next_free: dict[str, float] = {}
+
+    def _interval(self, model: str) -> float:
+        for prefix, rpm in self._rpm.items():
+            if model.startswith(prefix):
+                return 60.0 / rpm
+        return 60.0 / self._default
+
+    async def acquire(self, model: str) -> None:
+        lock = self._locks.setdefault(model, asyncio.Lock())
+        async with lock:
+            loop = asyncio.get_running_loop()
+            now = loop.time()
+            earliest = self._next_free.get(model, 0.0)
+            if earliest > now:
+                await asyncio.sleep(earliest - now)
+                now = loop.time()
+            self._next_free[model] = now + self._interval(model)
+
+    def penalize(self, model: str, retry_after: float) -> None:
+        """A 429 means the server's accounting disagrees with ours (a shared
+        project, a different window). Push the whole model's queue out."""
+        loop = asyncio.get_running_loop()
+        self._next_free[model] = max(
+            self._next_free.get(model, 0.0), loop.time() + retry_after
+        )
+
+
 class GeminiProvider(_BaseProvider):
-    """Free-tier RPM limits are single-digit for the flash models, and a hunt
-    can burst 25 leads x 2 calls at once. The semaphore plus 429 backoff turns
-    that burst into a slow queue instead of a failure."""
+    """Free-tier RPM limits are single-digit to mid-teens per model, and a
+    hunt can burst 25 leads x 2 calls at once. A per-model rate limiter paces
+    requests to stay under the quota; 429 backoff remains as the safety net
+    for when the server's accounting differs from ours."""
 
     _MAX_ATTEMPTS = 5
+    # Deliberately below the published free-tier ceilings (15 RPM flash-lite,
+    # 10 RPM flash): the quota window is not aligned to ours, so pacing at the
+    # exact limit still collides at the boundary.
+    _FREE_TIER_RPM = {"gemini-3.1-flash-lite": 12, "gemini-3.5-flash": 8}
+    _DEFAULT_RPM = 8
+    name = "gemini"
+
+    @staticmethod
+    def _usage(response) -> tuple[int | None, int | None]:
+        usage = getattr(response, "usage_metadata", None)
+        if usage is None:
+            return None, None
+        return (
+            getattr(usage, "prompt_token_count", None),
+            getattr(usage, "candidates_token_count", None),
+        )
 
     def __init__(self, api_key: str, models: dict[str, str]):
         super().__init__(models)
@@ -123,6 +247,31 @@ class GeminiProvider(_BaseProvider):
 
         self._client = genai.Client(api_key=api_key)
         self._gate = asyncio.Semaphore(2)
+        self._limiter = _RateLimiter(self._FREE_TIER_RPM, self._DEFAULT_RPM)
+        # model -> monotonic deadline until which its daily quota is spent.
+        self._exhausted: dict[str, float] = {}
+
+    def _candidates(self, role: Role) -> list[str]:
+        """The role's model, then its fallbacks, minus any whose daily quota
+        is known to be spent. Never returns empty: if everything is exhausted
+        the primary is tried anyway, so the caller gets the provider's real
+        error instead of a synthetic one."""
+        ordered = [self.model_for(role), *GEMINI_FALLBACKS.get(role, [])]
+        now = asyncio.get_running_loop().time()
+        live = [m for m in ordered if self._exhausted.get(m, 0.0) <= now]
+        return live or ordered[:1]
+
+    @staticmethod
+    def _is_daily_quota(exc) -> bool:
+        """Per-minute throttling is worth waiting out; a spent daily quota is
+        not, and the two arrive as the same 429. The quotaId distinguishes
+        them (GenerateRequestsPerDay... vs ...PerMinute...)."""
+        details = (getattr(exc, "details", None) or {}).get("error", {})
+        for detail in details.get("details", []) or []:
+            for violation in detail.get("violations", []) or []:
+                if "PerDay" in (violation.get("quotaId") or ""):
+                    return True
+        return False
 
     def _config(self, *, model: str, system: str, max_tokens: int, **extra):
         from google.genai import types
@@ -140,34 +289,87 @@ class GeminiProvider(_BaseProvider):
             kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
         return types.GenerateContentConfig(**kwargs)
 
-    async def _generate(self, *, model: str, user: str, config):
+    @staticmethod
+    def _retry_after(exc) -> float | None:
+        """Gemini 429s carry the server's own RetryInfo; honoring it beats
+        guessing with exponential backoff."""
+        details = (getattr(exc, "details", None) or {}).get("error", {})
+        for detail in details.get("details", []) or []:
+            delay = detail.get("retryDelay")
+            if isinstance(delay, str) and delay.endswith("s"):
+                try:
+                    return float(delay[:-1])
+                except ValueError:
+                    return None
+        return None
+
+    async def _generate(self, *, role: Role, user: str, config_for):
+        """Try each live model for the role in turn; within a model, retry
+        transient failures with backoff. `config_for(model)` builds the config
+        because it depends on the model (thinking budget)."""
         from google.genai import errors
 
-        delay = 2.0
-        for attempt in range(1, self._MAX_ATTEMPTS + 1):
-            try:
-                async with self._gate:
-                    return await self._client.aio.models.generate_content(
-                        model=model, contents=user, config=config
+        candidates = self._candidates(role)
+        for index, model in enumerate(candidates):
+            last_of_chain = index == len(candidates) - 1
+            config = config_for(model)
+            delay = 2.0
+            for attempt in range(1, self._MAX_ATTEMPTS + 1):
+                started = time.perf_counter()
+                try:
+                    await self._limiter.acquire(model)
+                    async with self._gate:
+                        response = await self._client.aio.models.generate_content(
+                            model=model, contents=user, config=config
+                        )
+                except errors.APIError as exc:
+                    await self._record(
+                        role=role, model=model, started=started, error=exc
                     )
-            except errors.APIError as exc:
-                retryable = exc.code in (429, 500, 503)
-                if not retryable or attempt == self._MAX_ATTEMPTS:
-                    raise
-                sleep_for = delay + random.uniform(0, delay / 2)
-                log.warning(
-                    "gemini %s on %s (attempt %d/%d), retrying in %.1fs",
-                    exc.code, model, attempt, self._MAX_ATTEMPTS, sleep_for,
-                )
-                await asyncio.sleep(sleep_for)
-                delay *= 2
+                    if exc.code == 429 and self._is_daily_quota(exc):
+                        # Waiting cannot help before the quota window rolls
+                        # over; stop spending attempts on this model.
+                        self._exhausted[model] = (
+                            asyncio.get_running_loop().time() + 3600
+                        )
+                        log.warning(
+                            "gemini daily quota spent on %s; %s",
+                            model,
+                            "no fallback left" if last_of_chain
+                            else f"falling back to {candidates[index + 1]}",
+                        )
+                        break
+                    if exc.code not in (429, 500, 503) or attempt == self._MAX_ATTEMPTS:
+                        if last_of_chain:
+                            raise
+                        break
+                    sleep_for = (
+                        self._retry_after(exc) if exc.code == 429 else None
+                    ) or delay + random.uniform(0, delay / 2)
+                    if exc.code == 429:
+                        # Hold the whole model's queue, not just this
+                        # coroutine: every waiter would collide on wake.
+                        self._limiter.penalize(model, sleep_for)
+                    log.warning(
+                        "gemini %s on %s (attempt %d/%d), retrying in %.1fs",
+                        exc.code, model, attempt, self._MAX_ATTEMPTS, sleep_for,
+                    )
+                    await asyncio.sleep(sleep_for)
+                    delay *= 2
+                else:
+                    await self._record(
+                        role=role, model=model, started=started, response=response
+                    )
+                    return response
+        raise RuntimeError(f"no gemini model available for role {role!r}")
 
     async def generate_text(self, *, role, system, user, max_tokens):
-        model = self.model_for(role)
         response = await self._generate(
-            model=model,
+            role=role,
             user=user,
-            config=self._config(model=model, system=system, max_tokens=max_tokens),
+            config_for=lambda model: self._config(
+                model=model, system=system, max_tokens=max_tokens
+            ),
         )
         return (response.text or "").strip()
 
@@ -177,11 +379,10 @@ class GeminiProvider(_BaseProvider):
     ):
         # Gemini constrains decoding to the schema directly; the tool name and
         # description exist only for the Anthropic adapter's forced tool call.
-        model = self.model_for(role)
         response = await self._generate(
-            model=model,
+            role=role,
             user=user,
-            config=self._config(
+            config_for=lambda model: self._config(
                 model=model,
                 system=system,
                 max_tokens=max_tokens,

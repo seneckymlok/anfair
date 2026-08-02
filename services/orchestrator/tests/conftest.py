@@ -29,12 +29,25 @@ async def _fresh_pool_per_test():
 
 @pytest.fixture(autouse=True, scope="session")
 def _purge_fixture_companies():
+    """Purge before AND after the session.
+
+    Teardown alone is not enough: an interrupted run leaves fixture companies
+    behind, and with them the leads the e2e test created for them. The next
+    run then finds its own candidates already taken and selects fewer than it
+    asserts — a 1-in-3 flake that looks like a selection bug. Deleting the
+    companies cascades to those leads, so purging first makes every run start
+    from the same state regardless of how the last one ended."""
+    _purge()
     yield
+    _purge()
+
+
+def _purge() -> None:
     from app.db import get_pool, close_pool
 
-    async def purge():
+    async def run():
         pool = await get_pool()
         await pool.execute("delete from companies where ico like '6000000%'")
         await close_pool()
 
-    asyncio.run(purge())
+    asyncio.run(run())

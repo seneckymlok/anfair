@@ -16,7 +16,7 @@ import logging
 
 from jsonschema import ValidationError, validate
 
-from . import credits, hunts, scoring
+from . import credits, hunts, scoring, telemetry
 from .config import get_settings
 from .db import get_pool
 from .scrapers import SCRAPERS
@@ -69,6 +69,11 @@ async def run_job(job) -> None:
     remain queued/running — scoring uses whatever succeeded, so it runs after
     failures too. A settled lead also triggers its hunt's goal check: refill
     from the pool when the hunt is still short of requested_count."""
+    telemetry.bind(
+        org_id=job["org_id"],
+        lead_id=job["lead_id"],
+        purpose=f"scrape:{job['scraper_key']}",
+    )
     try:
         await _execute_job(job)
     finally:

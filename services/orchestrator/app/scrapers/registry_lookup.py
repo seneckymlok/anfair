@@ -20,6 +20,8 @@ result (matches scraper_registry.output_schema for this key):
 
 import httpx
 
+from .http_retry import get_with_retry
+
 RPO_BASE = "https://api.statistics.sk/rpo/v1"
 ARES_BASE = "https://ares.gov.cz/ekonomicke-subjekty-v-be/rest/ekonomicke-subjekty"
 
@@ -41,14 +43,16 @@ def _current(entries: list[dict] | None) -> dict | None:
 
 
 async def _lookup_sk(client: httpx.AsyncClient, ico: str) -> dict:
-    search = await client.get(f"{RPO_BASE}/search", params={"identifier": ico})
+    search = await get_with_retry(
+        client, f"{RPO_BASE}/search", params={"identifier": ico}
+    )
     search.raise_for_status()
     results = search.json().get("results") or []
     if not results:
         raise ScraperError(f"RPO: no entity found for ICO {ico}")
 
     entity_id = results[0]["id"]
-    detail = await client.get(f"{RPO_BASE}/entity/{entity_id}")
+    detail = await get_with_retry(client, f"{RPO_BASE}/entity/{entity_id}")
     detail.raise_for_status()
     entity = detail.json()
 
@@ -81,7 +85,7 @@ async def _lookup_sk(client: httpx.AsyncClient, ico: str) -> dict:
 
 
 async def _lookup_cz(client: httpx.AsyncClient, ico: str) -> dict:
-    resp = await client.get(f"{ARES_BASE}/{ico}")
+    resp = await get_with_retry(client, f"{ARES_BASE}/{ico}")
     if resp.status_code == 404:
         raise ScraperError(f"ARES: no entity found for ICO {ico}")
     resp.raise_for_status()

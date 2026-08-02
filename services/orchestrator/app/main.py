@@ -21,7 +21,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import credits, dispatch, rag, worker
+from . import credits, dispatch, rag, telemetry, worker
 from .agent import LensRequest, resolve_lens_request
 from .auth import Identity, get_identity
 from .credits import require_credits
@@ -129,6 +129,7 @@ async def orchestrate(
     body: OrchestrateRequest,
     identity: Identity = Depends(require_credits("ai.orchestrator_parse")),
 ):
+    telemetry.bind(org_id=identity.org_id, purpose="orchestrator_parse")
     # The parse credit is already deducted by the dependency; if the agent
     # itself cannot run, give it back — nothing was produced.
     try:
@@ -244,6 +245,7 @@ async def draft_lead(
     """Run the 3-step chain for one lead. Charges ai.draft_step_b +
     ai.validate_step_c once each per request (internal retries are on us);
     both are refunded if the chain produces nothing."""
+    telemetry.bind(org_id=identity.org_id, lead_id=lead_id, purpose="draft")
     pool = await get_pool()
     lens_instructions = await pool.fetchval(
         """select l.prompt_template

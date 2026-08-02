@@ -1,0 +1,108 @@
+"""The draft style contract, checked without spending a model call.
+
+These assertions are the deterministic half of the eval harness: they run in
+the normal suite on every change, while evals/run_validator.py measures the
+half that needs a live model. Cases here are drawn from real generated drafts
+(the fallback template, the observed sign-off failure) rather than invented.
+"""
+
+import pytest
+
+from app.rag import _sk_number, draft_style_issues, template_only_fallback
+
+CLEAN = """Dobrý deň,
+
+vaše tržby vzrástli o 252 percent. Váš web má na mobile skóre 45 zo 100.
+
+Máte čas na krátky hovor?
+
+S pozdravom"""
+
+
+def test_clean_draft_has_no_issues():
+    assert draft_style_issues(CLEAN) == []
+
+
+def test_fallback_template_honors_the_contract():
+    """The deterministic fallback ships when the model failed twice; it must
+    be at least as presentable as a generated draft."""
+    text = template_only_fallback(
+        {
+            "company_name": "NEOXX a. s.",
+            "revenue_growth_pct": 252.0,
+            "revenue_previous_year": 5236183,
+            "revenue_current_year": 18430869,
+            "mobile_lighthouse_score": 45,
+            "https_enabled": False,
+            "footer_copyright_year": 2021,
+            "ad_platforms_detected": ["google_ads", "meta"],
+        }
+    )
+    assert draft_style_issues(text) == []
+    # Slovak platform names, not raw scraper keys.
+    assert "Google Ads, Meta" in text
+    assert "google_ads" not in text
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        # Groups are joined by U+00A0 on purpose: Slovak typography, and it
+        # keeps a number from breaking across lines in the sent email.
+        (5236183.0, "5 236 183"),  # never "5236183.0" to a company
+        (252.0, "252"),
+        (21.9, "21,9"),  # Slovak decimal comma
+        (1000, "1 000"),
+        (None, "None"),
+    ],
+)
+def test_slovak_number_formatting(value, expected):
+    assert _sk_number(value) == expected
+
+
+def test_fallback_omits_missing_and_empty_facts():
+    """An empty ad_platforms_detected is a verified absence: it must silence
+    the ads line rather than produce an empty one."""
+    text = template_only_fallback(
+        {"company_name": "Test s.r.o.", "ad_platforms_detected": []}
+    )
+    assert "meranie reklamy" not in text
+    assert draft_style_issues(text) == []
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (CLEAN.replace("zo 100.", "zo 100 — to je málo."), "contains em/en dash"),
+        (CLEAN.replace("hovor?", "hovor!"), "contains exclamation mark"),
+        (CLEAN.replace("S pozdravom", "Best regards"), "missing 'S pozdravom' sign-off"),
+        (CLEAN.replace("S pozdravom", ""), "missing 'S pozdravom' sign-off"),
+    ],
+)
+def test_violations_are_named(text, expected):
+    assert expected in draft_style_issues(text)
+
+
+def test_invented_sender_after_signoff_is_caught():
+    text = CLEAN + "\n\nJán Novák\nAnfair s.r.o."
+    issues = draft_style_issues(text)
+    assert any("invented sender" in issue for issue in issues)
+
+
+def test_filler_phrases_are_caught():
+    text = CLEAN.replace(
+        "vaše tržby", "dúfam, že sa máte dobre. Vaše tržby"
+    )
+    assert any("filler phrase" in issue for issue in draft_style_issues(text))
+
+
+def test_english_draft_is_rejected():
+    english = """Hello,
+
+your revenue grew by 252 percent. Your website scores 45 out of 100 on mobile.
+
+Do you have time for a short call?
+
+S pozdravom"""
+    # The sign-off alone must not make an English body pass as Slovak.
+    assert "does not read as Slovak" in draft_style_issues(english)

@@ -17,6 +17,15 @@ from .db import get_pool
 
 _jwk_client: jwt.PyJWKClient | None = None
 
+# Clock tolerance for iat/exp. Without it, a token whose "issued at" is a
+# fraction of a second ahead of this process's clock is rejected outright
+# ("The token is not yet valid (iat)") — reproduced locally, where the auth
+# server and the orchestrator share a machine, so any real deployment with
+# separate hosts would see it far more often. 30s is the usual bound for
+# tolerable NTP drift and costs nothing in security: an attacker cannot use
+# a 30-second window they do not already have a valid signature for.
+_CLOCK_LEEWAY_SECONDS = 30
+
 
 def _get_jwk_client() -> jwt.PyJWKClient:
     global _jwk_client
@@ -48,6 +57,7 @@ async def get_identity(request: Request) -> Identity:
             signing_key.key,
             algorithms=["ES256"],
             audience="authenticated",
+            leeway=_CLOCK_LEEWAY_SECONDS,
         )
     except jwt.PyJWTError as exc:
         raise HTTPException(status_code=401, detail=f"invalid token: {exc}") from exc

@@ -55,8 +55,13 @@ async def _sign_in() -> str:
         return resp.json()["access_token"]
 
 
+@pytest.mark.live
 @pytest.mark.asyncio
 async def test_orchestrate_dispatch_and_worker(monkeypatch):
+    """Live verification against real sources: ESET in the SK registry, real
+    ad pixels on bepon.sk, a real PDF-only financial filing. Opt-in, because
+    a ministry's slow minute must not fail the whole suite; the deterministic
+    twin of this flow is test_dispatch_worker_billing_and_scoring below."""
     # A developer .env with a real PSI key must not turn this into a live
     # Lighthouse run; the test asserts the no-key behavior explicitly.
     from app.config import get_settings

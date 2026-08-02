@@ -22,6 +22,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from . import telemetry
 from .db import get_pool
 from .llm import get_provider, model_name
 
@@ -39,6 +40,19 @@ percentage is their exact computed difference).
 If a detail would make the email better but is not in the JSON, do not include it, do not imply
 it, and do not hedge around it with vague language that suggests you know it anyway ("your
 industry is booming", "companies like yours"). Write only from what is here.
+
+An empty or false value is a verified finding, not a gap to fill. "ad_platforms_detected": []
+means the site was scanned and no advertising was found: never write that they advertise.
+"https_enabled": true means HTTPS works: never claim it is missing. Contradicting a recorded
+value is the worst error you can make here, worse than a bland email.
+
+Those verified absences tell you what you may not claim. They are not content: never report a
+non-finding to the recipient ("nezistili sme žiadnu reklamu", "HTTPS je v poriadku"). Nobody
+wants a list of what is fine about their company.
+
+Choose the two or three facts that make the strongest case and build the email on those. This is
+a letter, not a scan report: do not enumerate every field, and do not mention a technology
+version unless it carries the argument.
 
 LANGUAGE AND STYLE, all mandatory:
 - Write the entire email in Slovak. Formal address (vykanie) throughout. No other language.
@@ -67,6 +81,22 @@ a date, an event). For each claim, decide:
 - COMPUTABLE: it is a direct arithmetic result of numbers present in the JSON (show the
   computation).
 - UNSUPPORTED: neither of the above.
+
+A statement is a claim no matter how it is phrased. Background context, subordinate clauses and
+asides count: "vo vašom rastúcom odvetví, kde dopyt stúpa" asserts something about the
+recipient's market, and is UNSUPPORTED unless the JSON contains it. So do soft quantities
+("približne tretinu konverzií", "väčšina návštevníkov") and anything the email implies it knows
+about the recipient's customers, competitors, staff, history or plans.
+
+The following are NOT claims about the recipient and must never be marked UNSUPPORTED:
+- the sender's own offer, opinion or capability ("vieme web zrýchliť", "zvyčajne sa to dá
+  zlepšiť"), questions, and greetings;
+- conditional or hypothetical reasoning about what would or could change ("rýchlejší web by
+  lepšie zvládol návštevnosť", "to môže brzdiť konverzie"), as long as it invents no quantity.
+  "Prichádzate o tretinu konverzií" states a measured loss and IS a claim; "pomalý web môže
+  znižovať konverzie" is an argument and is not.
+
+Judge the whole email this way, then decide.
 
 If any claim is UNSUPPORTED, the draft is invalid. Do not rewrite the email yourself."""
 
@@ -156,8 +186,11 @@ async def assemble_facts(lead_id) -> tuple[str, dict, list[str]]:
 
     if "ad_pixel_detect" in results:
         pix = results["ad_pixel_detect"]["result"]
-        if pix.get("ad_platforms_detected"):
-            facts["ad_platforms_detected"] = pix["ad_platforms_detected"]
+        # Record the empty list too. A checked-and-found-nothing is a verified
+        # fact, and omitting it invited the draft model to assume the opposite
+        # (observed live: a draft claiming NEOXX runs Google Ads when the scan
+        # found none). Explicit absence is what Step C validates against.
+        facts["ad_platforms_detected"] = pix.get("ad_platforms_detected") or []
         for key in ("google_ads_conversion_id", "meta_pixel_id"):
             if pix.get(key):
                 facts[key] = pix[key]
@@ -200,6 +233,82 @@ def _strip_dashes(text: str) -> str:
     return _DASH_INLINE.sub(", ", text)
 
 
+# Phrases that read as machine-written or as filler in Slovak cold outreach.
+# Matched case-insensitively on the folded text; each entry is a real pattern
+# seen in generated drafts, not a guess at what a model might write.
+_SLOP_PATTERNS = (
+    r"dufam,? ze sa mate dobre",
+    r"verim,? ze sa mate",
+    r"v dnesnej (dobe|digitalnej dobe)",
+    r"neustale sa meniac",
+    r"posunut (vas biznis |vase podnikanie )?na (dalsiu|vyssiu) uroven",
+    r"inovativn[ye] riesen",
+    r"synerg",
+    r"win-win",
+    r"na mieru sit[ye]",
+    r"komplexn[ye] riesenia",
+    r"spickov[ye] sluzby",
+    r"ako iste viete",
+    r"dovolujem si vas oslovit s ponukou",
+)
+
+# A draft must read as Slovak. Diacritics alone are not proof (Czech shares
+# them), so require function words that are Slovak and not Czech.
+_SLOVAK_MARKERS = (
+    "vaše", "vašej", "váš", "vašu", "sme", "ktoré", "ktorý", "a to",
+    "spoločnosť", "stránk", "webe", "tržb", "pozdravom", "dobrý deň",
+)
+
+
+def _fold(text: str) -> str:
+    import unicodedata
+
+    return (
+        unicodedata.normalize("NFKD", text.lower())
+        .encode("ascii", "ignore")
+        .decode()
+    )
+
+
+def draft_style_issues(text: str) -> list[str]:
+    """Deterministic style audit of a finished draft, in the same order the
+    contract states the rules. Empty list means the draft honors the contract.
+
+    Used by the eval harness as a hard gate and logged at runtime, where a
+    style miss is worth knowing about but never worth failing a paid draft
+    over — the facts, not the prose, are what the product guarantees."""
+    issues: list[str] = []
+    folded = _fold(text)
+
+    if re.search(r"[—–]", text):
+        issues.append("contains em/en dash")
+    if "!" in text:
+        issues.append("contains exclamation mark")
+    # Judge the body, not the sign-off: "S pozdravom" appended to an English
+    # letter is exactly the failure this check exists to catch, and one
+    # marker is too easy to hit by accident. Two distinct markers in the body
+    # is the bar.
+    body = text.lower().split("s pozdravom", 1)[0]
+    if sum(1 for marker in _SLOVAK_MARKERS if marker in body) < 2:
+        issues.append("does not read as Slovak")
+    for pattern in _SLOP_PATTERNS:
+        if re.search(pattern, folded):
+            issues.append(f"filler phrase: {pattern}")
+    if "s pozdravom" not in folded:
+        issues.append("missing 'S pozdravom' sign-off")
+    else:
+        # Nothing may follow the sign-off: a model that invents "Ján Novák,
+        # Anfair s.r.o." there is inventing a sender.
+        tail = folded.split("s pozdravom", 1)[1].strip(" \n.,")
+        if tail:
+            issues.append(f"invented sender after sign-off: {tail[:40]!r}")
+
+    sentences = [s for s in re.split(r"[.?!]\s", text) if len(s.strip()) > 15]
+    if len(sentences) > 10:
+        issues.append(f"too long: {len(sentences)} sentences")
+    return issues
+
+
 async def step_b_draft(
     facts: dict, lens_instructions: str, avoid_claims: list[str]
 ) -> str:
@@ -213,18 +322,27 @@ async def step_b_draft(
             "claims. Do not repeat them or anything like them:\n"
             + "\n".join(f"- {claim}" for claim in avoid_claims)
         )
+    telemetry.bind_purpose("draft_step_b")
     draft = await get_provider().generate_text(
         role="draft",
         system=system,
         user="Write the outreach email now, in Slovak.",
         max_tokens=1024,
     )
-    return _strip_dashes(draft)
+    draft = _strip_dashes(draft)
+    issues = draft_style_issues(draft)
+    if issues:
+        # Observed, not enforced: prose style is never worth failing a draft
+        # the fact-checker approved. These lines are what the eval harness
+        # regressions get written from.
+        log.info("draft style issues: %s", "; ".join(issues))
+    return draft
 
 
 # ---------------------------------------------------------------- Step C ----
 
 async def step_c_validate(facts: dict, draft_text: str) -> tuple[bool, list[str]]:
+    telemetry.bind_purpose("validate_step_c")
     result = await get_provider().generate_structured(
         role="fast",
         system=STEP_C_SYSTEM,
@@ -245,6 +363,19 @@ async def step_c_validate(facts: dict, draft_text: str) -> tuple[bool, list[str]
 
 # ------------------------------------------------------------- Fallback ----
 
+def _sk_number(value) -> str:
+    """Slovak number formatting: non-breaking thousands groups, no trailing
+    .0 on whole numbers. The fallback ships verbatim to a real company, so
+    '5236183.0' is not acceptable output."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if number == int(number):
+        return f"{int(number):,}".replace(",", " ")
+    return f"{number:,.1f}".replace(",", " ").replace(".", ",")
+
+
 def template_only_fallback(facts: dict) -> str:
     """Deterministic, fact-interpolated email: no free-text generation at all.
     Ships only what Step A verified; reads flat but can never hallucinate.
@@ -256,10 +387,17 @@ def template_only_fallback(facts: dict) -> str:
         f"pozreli sme si {name} a všimli sme si niekoľko konkrétnych vecí:",
     ]
     if facts.get("revenue_growth_pct") is not None:
-        lines.append(
-            f"- Tržby medziročne vzrástli o {facts['revenue_growth_pct']} % "
-            f"(z {facts.get('revenue_previous_year')} na {facts.get('revenue_current_year')} EUR)."
-        )
+        line = f"- Tržby medziročne vzrástli o {_sk_number(facts['revenue_growth_pct'])} %"
+        if (
+            facts.get("revenue_previous_year") is not None
+            and facts.get("revenue_current_year") is not None
+        ):
+            line += (
+                f" (z {_sk_number(facts['revenue_previous_year'])} na "
+                f"{_sk_number(facts['revenue_current_year'])} "
+                f"{facts.get('revenue_currency', 'EUR')})"
+            )
+        lines.append(line + ".")
     if facts.get("ad_platforms_detected"):
         platforms = ", ".join(
             {"google_ads": "Google Ads", "meta": "Meta"}.get(p, p)

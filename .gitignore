@@ -13,3 +13,4 @@ supabase/.temp/
 .DS_Store
 .idea/
 apps/web/tsconfig.tsbuildinfo
+services/orchestrator/evals/__pycache__/
