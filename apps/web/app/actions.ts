@@ -29,7 +29,7 @@ export async function createOrganization(
   formData: FormData,
 ): Promise<ActionState> {
   const name = String(formData.get("name") ?? "").trim();
-  if (name.length < 2) return { ok: false, message: "Name the agency first." };
+  if (name.length < 2) return { ok: false, message: "Najprv zadajte názov agentúry." };
 
   const supabase = await supabaseServer();
   const slug = slugify(name);
@@ -81,11 +81,12 @@ export async function runHunt(
   const prompt = String(formData.get("prompt") ?? "").trim();
   const { targets, bad } = parseTargets(String(formData.get("targets") ?? ""));
 
-  if (prompt.length < 3) return { ok: false, message: "Describe what you're hunting for." };
+  if (prompt.length < 3)
+    return { ok: false, message: "Popíšte, koho hľadáte." };
   if (bad.length > 0)
     return {
       ok: false,
-      message: `Unparseable target line(s): ${bad.join(" | ")} — expected COUNTRY;ICO;URL;NAME`,
+      message: `Nečitateľné riadky cieľov: ${bad.join(" | ")} (očakávam KRAJINA;IČO;URL;NÁZOV)`,
     };
 
   const { status, body } = await orchestratorFetch("/orchestrate", {
@@ -98,26 +99,21 @@ export async function runHunt(
   });
 
   if (status === 402)
-    return { ok: false, message: "Out of Hunter Credits. Top up to keep hunting." };
+    return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
   if (status === 503)
-    return { ok: false, message: "The AI engine isn't configured yet (missing API key)." };
+    return { ok: false, message: "AI engine nie je nakonfigurovaný (chýba API kľúč)." };
   // The engine's 422s carry a human-readable reason (no matching companies,
   // no lens for the parsed persona, ...) — always relay it.
   if (status === 422 && typeof body?.detail?.message === "string")
     return { ok: false, message: body.detail.message };
   if (status !== 200)
-    return { ok: false, message: `Engine error (${status}).`, detail: body };
+    return { ok: false, message: `Chyba enginu (${status}).`, detail: body };
 
   revalidatePath("/app");
-  const enqueued = Object.entries(body.jobs_enqueued as Record<string, number>)
-    .map(([k, v]) => `${k}×${v}`)
-    .join(", ");
-  const found = body.auto_selected
-    ? ` Found: ${(body.selected_companies as string[]).slice(0, 5).join(", ")}${body.selected_companies.length > 5 ? "…" : ""}.`
-    : "";
+  const n = body.leads_created as number;
   return {
     ok: true,
-    message: `Lens “${body.lens_name}” matched — ${body.leads_created} lead(s), jobs: ${enqueued || "none"}.${found} Balance: ${body.credit_balance} cr.`,
+    message: `Prieskum beží: ${n} ${n === 1 ? "firma" : n < 5 ? "firmy" : "firiem"} v hĺbkovej kontrole. Výsledky sa objavia postupne nižšie. Zostatok: ${body.credit_balance} kr.`,
     detail: body,
   };
 }
@@ -127,21 +123,21 @@ export async function draftLead(
   formData: FormData,
 ): Promise<ActionState> {
   const leadId = String(formData.get("lead_id") ?? "");
-  if (!leadId) return { ok: false, message: "No lead." };
+  if (!leadId) return { ok: false, message: "Chýba lead." };
 
   const { status, body } = await orchestratorFetch(`/leads/${leadId}/draft`, {
     method: "POST",
   });
 
   if (status === 402)
-    return { ok: false, message: "Out of Hunter Credits. Top up to keep drafting." };
+    return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
   if (status === 503)
-    return { ok: false, message: "The AI engine isn't configured yet (missing API key)." };
+    return { ok: false, message: "AI engine nie je nakonfigurovaný (chýba API kľúč)." };
   if (status !== 200)
-    return { ok: false, message: `Draft failed (${status}).`, detail: body };
+    return { ok: false, message: `Návrh listu zlyhal (${status}).`, detail: body };
 
   revalidatePath("/app");
-  return { ok: true, message: "Draft ready.", detail: body };
+  return { ok: true, message: "List je pripravený.", detail: body };
 }
 
 const LEAD_TRANSITIONS: Record<string, string[]> = {
@@ -173,9 +169,9 @@ export async function updateLeadStatus(
     .select("id, org_id, company_id, status")
     .eq("id", leadId)
     .maybeSingle();
-  if (!lead) return { ok: false, message: "Lead not found." };
+  if (!lead) return { ok: false, message: "Lead sa nenašiel." };
   if (!LEAD_TRANSITIONS[lead.status]?.includes(toStatus))
-    return { ok: false, message: `Can't move ${lead.status} → ${toStatus}.` };
+    return { ok: false, message: `Presun ${lead.status} → ${toStatus} nie je možný.` };
 
   const { error } = await supabase
     .from("leads")
@@ -204,7 +200,7 @@ export async function updateLeadStatus(
   }
 
   revalidatePath("/app");
-  return { ok: true, message: `Moved to ${toStatus.replaceAll("_", " ")}.` };
+  return { ok: true, message: "Stav aktualizovaný." };
 }
 
 /** SOURCE gear, user-facing half: Anfair proposes its own targets from the
@@ -219,7 +215,7 @@ export async function proposeTargets(
     .select("org_id")
     .limit(1)
     .maybeSingle();
-  if (!membership) return { ok: false, message: "No organization." };
+  if (!membership) return { ok: false, message: "Chýba organizácia." };
 
   const [{ data: leadCompanies }, { data: dncCompanies }] = await Promise.all([
     supabase.from("leads").select("company_id").eq("org_id", membership.org_id),
@@ -248,12 +244,12 @@ export async function proposeTargets(
   if (fresh.length === 0)
     return {
       ok: false,
-      message: "The pool has nothing new for you yet — the ingest is still growing.",
+      message: "V registri zatiaľ nie je nič nové. Databáza sa priebežne rozširuje.",
     };
 
   return {
     ok: true,
-    message: `Proposed ${fresh.length} companies you've never touched.`,
+    message: `Navrhnutých ${fresh.length} firiem, ktoré ste ešte neoslovili.`,
     detail: fresh.map((c) => `SK;${c.ico};;${c.name}`).join("\n"),
   };
 }

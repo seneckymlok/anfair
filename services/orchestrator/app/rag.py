@@ -19,6 +19,7 @@ A forced rewrite is Anfair's quality cost, not the user's.
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 
 from .db import get_pool
@@ -39,6 +40,17 @@ If a detail would make the email better but is not in the JSON, do not include i
 it, and do not hedge around it with vague language that suggests you know it anyway ("your
 industry is booming", "companies like yours"). Write only from what is here.
 
+LANGUAGE AND STYLE, all mandatory:
+- Write the entire email in Slovak. Formal address (vykanie) throughout. No other language.
+- Sound like a busy professional writing to another professional: plain sentences, concrete
+  numbers, no theatrics. Read it back and cut anything a real person would not say.
+- Never use an em dash or en dash (— or –) anywhere. Use a comma, a period, or parentheses.
+- Banned: exclamation marks, empty openers ("Dúfam, že sa máte dobre"), flattery padding,
+  buzzwords ("synergia", "inovatívne riešenia", "posunúť na ďalšiu úroveň"), and any
+  phrase that sounds machine-generated.
+- Short: 4 to 8 sentences, one clear ask at the end (a brief call or a reply).
+- Do not invent a sender name or company. End with "S pozdravom" and nothing after it.
+
 FACTS:
 {facts_json}
 
@@ -47,8 +59,9 @@ FACTS:
 Output only the email body. No subject line, no explanation of what you did."""
 
 STEP_C_SYSTEM = """You are a fact-checker, not a writer. You will be given a JSON of verified facts and a drafted
-email. List every factual claim the email makes (a number, a name, a date, an event). For each
-claim, decide:
+email. The email is written in Slovak while the facts use English keys; judge every claim by
+meaning, not by wording or language. List every factual claim the email makes (a number, a name,
+a date, an event). For each claim, decide:
 
 - SUPPORTED: it appears verbatim in the JSON.
 - COMPUTABLE: it is a direct arithmetic result of numbers present in the JSON (show the
@@ -176,6 +189,17 @@ async def assemble_facts(lead_id) -> tuple[str, dict, list[str]]:
 
 # ---------------------------------------------------------------- Step B ----
 
+_DASH_RANGE = re.compile(r"(?<=\d)\s*[—–]\s*(?=\d)")
+_DASH_INLINE = re.compile(r"\s*[—–]\s*")
+
+
+def _strip_dashes(text: str) -> str:
+    """The style contract bans em/en dashes outright. The prompt asks; this
+    guarantees. Numeric ranges become a plain hyphen, prose dashes a comma."""
+    text = _DASH_RANGE.sub("-", text)
+    return _DASH_INLINE.sub(", ", text)
+
+
 async def step_b_draft(
     facts: dict, lens_instructions: str, avoid_claims: list[str]
 ) -> str:
@@ -189,12 +213,13 @@ async def step_b_draft(
             "claims. Do not repeat them or anything like them:\n"
             + "\n".join(f"- {claim}" for claim in avoid_claims)
         )
-    return await get_provider().generate_text(
+    draft = await get_provider().generate_text(
         role="draft",
         system=system,
-        user="Write the outreach email now.",
+        user="Write the outreach email now, in Slovak.",
         max_tokens=1024,
     )
+    return _strip_dashes(draft)
 
 
 # ---------------------------------------------------------------- Step C ----
@@ -222,32 +247,40 @@ async def step_c_validate(facts: dict, draft_text: str) -> tuple[bool, list[str]
 
 def template_only_fallback(facts: dict) -> str:
     """Deterministic, fact-interpolated email: no free-text generation at all.
-    Ships only what Step A verified; reads flat but can never hallucinate."""
-    name = facts.get("company_name", "your company")
-    lines = [f"Hello,", "", f"I looked at {name} and noticed a few concrete things:"]
+    Ships only what Step A verified; reads flat but can never hallucinate.
+    Slovak, formal, no dashes of any kind in running text."""
+    name = facts.get("company_name", "vašu spoločnosť")
+    lines = [
+        "Dobrý deň,",
+        "",
+        f"pozreli sme si {name} a všimli sme si niekoľko konkrétnych vecí:",
+    ]
     if facts.get("revenue_growth_pct") is not None:
         lines.append(
-            f"- Revenue grew {facts['revenue_growth_pct']}% year over year "
-            f"({facts.get('revenue_previous_year')} -> {facts.get('revenue_current_year')} EUR)."
+            f"- Tržby medziročne vzrástli o {facts['revenue_growth_pct']} % "
+            f"(z {facts.get('revenue_previous_year')} na {facts.get('revenue_current_year')} EUR)."
         )
     if facts.get("ad_platforms_detected"):
-        lines.append(
-            "- Your website is running active ad tracking for: "
-            + ", ".join(facts["ad_platforms_detected"]) + "."
+        platforms = ", ".join(
+            {"google_ads": "Google Ads", "meta": "Meta"}.get(p, p)
+            for p in facts["ad_platforms_detected"]
         )
+        lines.append(f"- Na vašom webe beží aktívne meranie reklamy: {platforms}.")
     if facts.get("mobile_lighthouse_score") is not None:
         lines.append(
-            f"- Your mobile performance score is {facts['mobile_lighthouse_score']}/100."
+            f"- Rýchlosť vášho webu na mobile má skóre {facts['mobile_lighthouse_score']}/100."
         )
     if facts.get("https_enabled") is False:
-        lines.append("- Your website does not serve valid HTTPS.")
+        lines.append("- Váš web nemá platné HTTPS zabezpečenie.")
     if facts.get("footer_copyright_year") is not None:
         lines.append(
-            f"- The site footer still says {facts['footer_copyright_year']}."
+            f"- V pätičke webu je stále uvedený rok {facts['footer_copyright_year']}."
         )
     lines += [
         "",
-        "If any of this is worth a short call, I'm happy to walk through the details.",
+        "Ak vám niektorý z týchto bodov stojí za krátky hovor, radi prejdeme detaily.",
+        "",
+        "S pozdravom",
     ]
     return "\n".join(lines)
 

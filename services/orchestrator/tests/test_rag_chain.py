@@ -174,7 +174,7 @@ async def test_chain_falls_back_after_two_invalid(monkeypatch):
     # Retry was informed: attempt 2 received attempt 1's unsupported claims.
     assert attempts_seen == [[], ["won Slovak Retailer of the Year 2025"]]
     # The fallback text interpolates only verified facts.
-    assert "21.9%" in outcome.draft_text
+    assert "21.9 %" in outcome.draft_text
     assert "Retailer of the Year" not in outcome.draft_text
 
     status = await pool.fetchval("select status from leads where id = $1", lead_id)

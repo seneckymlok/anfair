@@ -30,8 +30,8 @@ export function HuntForm() {
           <button
             type="button"
             onClick={() => setShowTargets(!showTargets)}
-            aria-label={showTargets ? "Hide targets" : "Add targets"}
-            title={showTargets ? "Hide targets" : "Add targets"}
+            aria-label={showTargets ? "Skryť ciele" : "Pridať ciele"}
+            title={showTargets ? "Skryť ciele" : "Pridať ciele"}
             className={`t flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lg ${
               showTargets
                 ? "bg-surface-2 text-ink"
@@ -43,13 +43,13 @@ export function HuntForm() {
           <input
             name="prompt"
             required
-            placeholder="Who should Anfair hunt for you?"
+            placeholder="Koho má Anfair nájsť?"
             className="min-w-0 flex-1 bg-transparent px-1 py-2 text-[15px] outline-none placeholder:text-faint"
           />
           <button
             type="submit"
             disabled={pending}
-            aria-label="Hunt"
+            aria-label="Spustiť prieskum"
             className="t flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ink text-[15px] font-semibold text-bg hover:bg-white disabled:opacity-40"
           >
             {pending ? "…" : "↑"}
@@ -59,7 +59,7 @@ export function HuntForm() {
         {showTargets && (
           <div className="border-t border-edge px-5 py-3">
             <p className="mb-1.5 text-[11px] uppercase tracking-wide text-faint">
-              optional targets — leave empty and the prompt finds them · COUNTRY;IČO;URL;NAME
+              voliteľné ciele · nechajte prázdne a nájde ich prompt · KRAJINA;IČO;URL;NÁZOV
             </p>
             <textarea
               name="targets"
@@ -79,7 +79,7 @@ export function HuntForm() {
               disabled={proposing}
               className="t mt-1 rounded-full text-[12px] text-lime-strong hover:text-lime disabled:opacity-40"
             >
-              {proposing ? "Searching the registry…" : "✦ Let Anfair propose targets"}
+              {proposing ? "Prehľadávam register…" : "✦ Nechať Anfair navrhnúť ciele"}
             </button>
           </div>
         )}

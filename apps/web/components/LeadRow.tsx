@@ -2,15 +2,25 @@
 
 import { useActionState, useState } from "react";
 import { draftLead, updateLeadStatus, type ActionState } from "@/app/actions";
+import {
+  deriveFindings,
+  SIGNAL_LABELS,
+  STATUS_LABELS,
+  type CompanyRow,
+  type Finding,
+  type ScrapeJobRow,
+} from "@/lib/findings";
 
 export type Lead = {
   id: string;
   status: string;
   priority_score: number;
   priority_flag: string | null;
+  signals: Record<string, boolean> | null;
   created_at: string;
   updated_at: string;
-  companies: { name: string; ico: string; country: string } | null;
+  companies: CompanyRow | null;
+  scrape_jobs: ScrapeJobRow[];
   drafts: {
     id: string;
     draft_text: string;
@@ -18,27 +28,27 @@ export type Lead = {
     attempt_number: number;
     created_at: string;
   }[];
+  lens: { signal_weights: Record<string, number>; priority_threshold: number } | null;
 };
 
-// The next-action model: for each status, the moves that make sense, in the
-// order a salesperson thinks about them. DNC lives behind the expanded view.
+// Ďalší krok v pipeline: pre každý stav ťahy, ako o nich premýšľa obchodník.
 const NEXT_STEPS: Record<string, { to: string; label: string }[]> = {
-  new: [{ to: "contacted", label: "Mark contacted" }],
-  queued: [{ to: "contacted", label: "Mark contacted" }],
-  needs_manual_review: [{ to: "contacted", label: "Mark contacted" }],
+  new: [{ to: "contacted", label: "Označiť ako oslovený" }],
+  queued: [{ to: "contacted", label: "Označiť ako oslovený" }],
+  needs_manual_review: [{ to: "contacted", label: "Označiť ako oslovený" }],
   contacted: [
-    { to: "replied", label: "Replied" },
-    { to: "lost", label: "No reply" },
+    { to: "replied", label: "Odpovedal" },
+    { to: "lost", label: "Bez odpovede" },
   ],
   replied: [
-    { to: "interested", label: "Interested" },
-    { to: "lost", label: "Lost" },
+    { to: "interested", label: "Má záujem" },
+    { to: "lost", label: "Stratený" },
   ],
   interested: [
-    { to: "won", label: "Won" },
-    { to: "lost", label: "Lost" },
+    { to: "won", label: "Získaný" },
+    { to: "lost", label: "Stratený" },
   ],
-  lost: [{ to: "contacted", label: "Re-engage" }],
+  lost: [{ to: "contacted", label: "Osloviť znova" }],
   won: [],
   do_not_contact: [],
 };
@@ -49,6 +59,12 @@ const STATUS_TONE: Record<string, string> = {
   replied: "text-lime-strong",
   lost: "text-faint",
   do_not_contact: "text-danger",
+};
+
+const TONE_STYLE: Record<Finding["tone"], string> = {
+  hit: "text-lime-strong",
+  info: "text-ink/85",
+  miss: "text-faint",
 };
 
 const STALE_DAYS = 3;
@@ -82,6 +98,90 @@ function StepButton({
   );
 }
 
+/** Skóre rozložené na signály: každý riadok = signál, váha, verdikt. */
+function ScoreBreakdown({ lead }: { lead: Lead }) {
+  const weights = lead.lens?.signal_weights ?? {};
+  const signals = lead.signals ?? {};
+  const entries = Object.entries(weights);
+  if (entries.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {entries.map(([signal, weight]) => {
+        const passed = signals[signal] === true;
+        return (
+          <span
+            key={signal}
+            className={`rounded-full border px-2.5 py-1 text-[11.5px] ${
+              passed
+                ? "border-lime/40 bg-lime/10 text-lime-strong"
+                : "border-edge text-faint"
+            }`}
+          >
+            {passed ? "✓" : "·"} {SIGNAL_LABELS[signal] ?? signal}
+            <span className="ml-1 opacity-70">
+              {passed ? `+${weight}` : `0/${weight}`}
+            </span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Zistenia: každý fakt s hodnotou a zdrojom. Toto je dôkazová stránka
+ * produktu — nič tu nie je vymyslené a nič vymyslené nikdy nebude. */
+function Dossier({ lead }: { lead: Lead }) {
+  if (!lead.companies) return null;
+  const findings = deriveFindings(lead.companies, lead.scrape_jobs ?? []);
+  if (findings.length === 0) {
+    return (
+      <p className="text-[13px] text-faint">
+        Prieskum zatiaľ nepriniesol žiadne overené zistenia.
+      </p>
+    );
+  }
+  return (
+    <div>
+      <div className="mb-3 flex items-center justify-between">
+        <h3 className="text-[12px] font-medium uppercase tracking-wide text-faint">
+          Zistenia
+        </h3>
+        <a
+          href={`https://finstat.sk/${lead.companies.ico}`}
+          target="_blank"
+          rel="noreferrer"
+          className="t text-[12px] text-faint hover:text-ink"
+        >
+          FinStat profil ↗
+        </a>
+      </div>
+      <ul className="divide-y divide-edge/60 rounded-xl border border-edge bg-bg/40">
+        {findings.map((f, i) => (
+          <li
+            key={i}
+            className="flex items-baseline gap-3 px-4 py-2.5 text-[13px]"
+          >
+            <span className="w-40 shrink-0 text-faint">{f.label}</span>
+            <span className={`min-w-0 flex-1 ${TONE_STYLE[f.tone]}`}>
+              {f.value}
+            </span>
+            {f.source && (
+              <a
+                href={f.source.href}
+                target="_blank"
+                rel="noreferrer"
+                className="t shrink-0 text-[12px] text-faint underline decoration-edge-2 underline-offset-2 hover:text-ink"
+              >
+                {f.source.label}
+              </a>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function LeadRow({ lead }: { lead: Lead }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -103,14 +203,15 @@ export function LeadRow({ lead }: { lead: Lead }) {
   const daysSinceTouch = Math.floor(
     (Date.now() - +new Date(lead.updated_at)) / 86_400_000,
   );
-  const needsFollowUp = lead.status === "contacted" && daysSinceTouch >= STALE_DAYS;
+  const needsFollowUp =
+    lead.status === "contacted" && daysSinceTouch >= STALE_DAYS;
 
   async function copyDraft() {
     if (!latestDraft) return;
     await navigator.clipboard.writeText(latestDraft.draft_text);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
-    // Copying the letter IS the outreach moment — advance the pipeline for them.
+    // Skopírovanie listu JE moment oslovenia — posuň pipeline automaticky.
     if (["new", "queued", "needs_manual_review"].includes(lead.status)) {
       const fd = new FormData();
       fd.set("lead_id", lead.id);
@@ -131,22 +232,22 @@ export function LeadRow({ lead }: { lead: Lead }) {
             {lead.priority_score}
           </p>
           <p className="mt-1 text-[10px] uppercase tracking-wide text-faint">
-            score
+            skóre
           </p>
         </div>
 
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold">
-            {lead.companies?.name ?? "—"}
+            {lead.companies?.name ?? "…"}
           </p>
           <p className="mt-0.5 text-[13px] text-faint">
-            {lead.companies?.country} · IČO {lead.companies?.ico} ·{" "}
+            IČO {lead.companies?.ico} ·{" "}
             <span className={STATUS_TONE[lead.status] ?? "text-muted"}>
-              {lead.status.replaceAll("_", " ")}
+              {STATUS_LABELS[lead.status] ?? lead.status}
             </span>
             {needsFollowUp && (
               <span className="ml-2 text-lime-strong">
-                · follow up? ({daysSinceTouch}d quiet)
+                · pripomenúť sa? ({daysSinceTouch} d bez odpovede)
               </span>
             )}
           </p>
@@ -154,7 +255,7 @@ export function LeadRow({ lead }: { lead: Lead }) {
 
         {flagged && (
           <span className="hidden shrink-0 rounded-full bg-danger/10 px-3 py-1 text-[12px] font-medium text-danger lg:inline">
-            {lead.priority_flag!.replaceAll("_", " ").toLowerCase()}
+            vysoká priorita
           </span>
         )}
 
@@ -168,7 +269,7 @@ export function LeadRow({ lead }: { lead: Lead }) {
               disabled={drafting}
               className="t rounded-full border border-edge px-3 py-1.5 text-[12px] font-medium text-muted hover:border-edge-2 hover:text-ink disabled:opacity-40"
             >
-              {drafting ? "Drafting…" : latestDraft ? "Redraft" : "Draft"}
+              {drafting ? "Píšem…" : latestDraft ? "Nový návrh" : "Napísať list"}
             </button>
           </form>
           <button
@@ -176,7 +277,7 @@ export function LeadRow({ lead }: { lead: Lead }) {
             aria-expanded={open}
             className="t text-[13px] text-faint hover:text-ink"
           >
-            {open ? "hide" : latestDraft ? "view draft" : "more"}
+            {open ? "skryť" : "detail"}
           </button>
         </div>
       </div>
@@ -188,46 +289,55 @@ export function LeadRow({ lead }: { lead: Lead }) {
       )}
 
       {open && (
-        <div className="rise border-t border-edge px-5 py-4">
-          {latestDraft ? (
-            <>
-              <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px]">
-                {isFallback ? (
-                  <span className="rounded-full bg-danger/10 px-2.5 py-0.5 font-medium text-danger">
-                    needs manual review
+        <div className="rise space-y-5 border-t border-edge px-5 py-5">
+          <ScoreBreakdown lead={lead} />
+          <Dossier lead={lead} />
+
+          <div>
+            <h3 className="mb-3 text-[12px] font-medium uppercase tracking-wide text-faint">
+              Návrh listu
+            </h3>
+            {latestDraft ? (
+              <>
+                <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px]">
+                  {isFallback ? (
+                    <span className="rounded-full bg-danger/10 px-2.5 py-0.5 font-medium text-danger">
+                      vyžaduje ručnú kontrolu
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-verify/10 px-2.5 py-0.5 font-medium text-verify">
+                      ✓ fakticky overený
+                    </span>
+                  )}
+                  <span className="text-faint">
+                    {isFallback
+                      ? "poskladaný len z overených faktov"
+                      : "každé tvrdenie skontrolované proti zisteniam"}
                   </span>
-                ) : (
-                  <span className="rounded-full bg-verify/10 px-2.5 py-0.5 font-medium text-verify">
-                    ✓ validated against facts
-                  </span>
-                )}
-                <span className="text-faint">
-                  {isFallback
-                    ? "composed from verified facts only"
-                    : `${latestDraft.model} · attempt ${latestDraft.attempt_number}`}
-                </span>
-                <button
-                  onClick={copyDraft}
-                  className="t ml-auto rounded-full border border-edge px-3 py-1 font-medium text-muted hover:border-edge-2 hover:text-ink"
-                >
-                  {copied ? "Copied ✓" : "Copy & mark contacted"}
-                </button>
-              </div>
-              <pre className="max-w-2xl whitespace-pre-wrap font-sans text-[14px] leading-relaxed text-ink/90">
-                {latestDraft.draft_text}
-              </pre>
-            </>
-          ) : (
-            <p className="text-[13px] text-faint">
-              No letter yet — draft one when the facts are in.
-            </p>
-          )}
+                  <button
+                    onClick={copyDraft}
+                    className="t ml-auto rounded-full border border-edge px-3 py-1 font-medium text-muted hover:border-edge-2 hover:text-ink"
+                  >
+                    {copied ? "Skopírované ✓" : "Kopírovať a označiť ako oslovený"}
+                  </button>
+                </div>
+                <pre className="max-w-2xl whitespace-pre-wrap font-sans text-[14px] leading-relaxed text-ink/90">
+                  {latestDraft.draft_text}
+                </pre>
+              </>
+            ) : (
+              <p className="text-[13px] text-faint">
+                Zatiaľ žiadny list. Napíšte ho, keď sú zistenia kompletné.
+              </p>
+            )}
+          </div>
+
           {!["do_not_contact", "won"].includes(lead.status) && (
-            <div className="mt-4 border-t border-edge pt-3">
+            <div className="border-t border-edge pt-3">
               <StepButton
                 leadId={lead.id}
                 to="do_not_contact"
-                label="Never contact this company"
+                label="Nikdy nekontaktovať túto firmu"
                 tone="text-danger"
               />
             </div>

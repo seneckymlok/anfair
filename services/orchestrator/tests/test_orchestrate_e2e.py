@@ -57,6 +57,12 @@ async def _sign_in() -> str:
 
 @pytest.mark.asyncio
 async def test_orchestrate_dispatch_and_worker(monkeypatch):
+    # A developer .env with a real PSI key must not turn this into a live
+    # Lighthouse run; the test asserts the no-key behavior explicitly.
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "psi_api_key", None)
+
     async def fake_resolve(prompt: str) -> LensRequest:
         return LensRequest(
             persona="performance_marketer",
