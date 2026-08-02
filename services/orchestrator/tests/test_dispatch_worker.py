@@ -243,3 +243,72 @@ async def test_schema_invalid_scraper_output_fails_and_refunds(monkeypatch):
 
     await pool.execute("delete from companies where ico = $1", TARGET["ico"])
     await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_stale_running_jobs_are_requeued():
+    """A worker that dies mid-job leaves the row claimed forever, and the user
+    watches a spinner that can never resolve. Anything running past the bound
+    is adopted back into the queue."""
+    from app import worker
+
+    pool = await get_pool()
+    org_id = await pool.fetchval(
+        """select om.org_id from organization_members om
+           join auth.users u on u.id = om.user_id where u.email = $1""",
+        EMAIL,
+    )
+    await _reset_org(pool, org_id)
+    company_id = await pool.fetchval(
+        """insert into companies (country, ico, name, source)
+           values ('SK', $1, 'Stale Co s.r.o.', 'test') returning id""",
+        TARGET["ico"],
+    )
+    lens_id = await pool.fetchval(
+        "select id from lenses where org_id is null limit 1"
+    )
+    lead_id = await pool.fetchval(
+        """insert into leads (org_id, company_id, lens_id, status)
+           values ($1, $2, $3, 'new') returning id""",
+        org_id, company_id, lens_id,
+    )
+
+    # One of each, claimed long enough ago to be presumed orphaned.
+    scrape_id = await pool.fetchval(
+        """insert into scrape_jobs
+             (org_id, lead_id, scraper_key, params, status, started_at)
+           values ($1, $2, 'registry_lookup', '{}'::jsonb, 'running',
+                   now() - interval '30 minutes')
+           returning id""",
+        org_id, lead_id,
+    )
+    draft_id = await pool.fetchval(
+        """insert into draft_jobs (org_id, lead_id, status, started_at)
+           values ($1, $2, 'running', now() - interval '30 minutes')
+           returning id""",
+        org_id, lead_id,
+    )
+    # A job claimed just now must be left alone.
+    fresh_id = await pool.fetchval(
+        """insert into scrape_jobs
+             (org_id, lead_id, scraper_key, params, status, started_at)
+           values ($1, $2, 'financial_growth', '{}'::jsonb, 'running', now())
+           returning id""",
+        org_id, lead_id,
+    )
+
+    assert await worker.recover_stale_jobs() == 2
+
+    assert await pool.fetchval(
+        "select status from scrape_jobs where id = $1", scrape_id
+    ) == "queued"
+    assert await pool.fetchval(
+        "select status from draft_jobs where id = $1", draft_id
+    ) == "queued"
+    assert await pool.fetchval(
+        "select status from scrape_jobs where id = $1", fresh_id
+    ) == "running"
+
+    await pool.execute("delete from leads where id = $1", lead_id)
+    await pool.execute("delete from companies where ico = $1", TARGET["ico"])
+    await close_pool()

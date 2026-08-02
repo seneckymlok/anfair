@@ -240,6 +240,38 @@ async def run_draft_job(job) -> None:
     )
 
 
+# A job claimed by a worker that then dies (deploy, crash, laptop closed)
+# stays 'running' forever, and the user watches a spinner that will never
+# resolve. Nothing else notices: the row is claimed, so no other worker takes
+# it. Anything older than this with no finish is presumed orphaned and
+# requeued. The bound is generous on purpose — a draft can legitimately sit in
+# 429 backoff for a couple of minutes — and the work is safely repeatable,
+# since credits were charged at enqueue and are refunded only on final failure.
+STALE_AFTER = "10 minutes"
+
+_RECOVER_SQL = """
+update {table} set status = 'queued', started_at = null
+where status = 'running' and started_at < now() - interval '{interval}'
+returning id
+"""
+
+
+async def recover_stale_jobs() -> int:
+    pool = await get_pool()
+    recovered = 0
+    for table in ("scrape_jobs", "draft_jobs"):
+        rows = await pool.fetch(
+            _RECOVER_SQL.format(table=table, interval=STALE_AFTER)
+        )
+        if rows:
+            log.warning(
+                "requeued %d stale %s left running by a dead worker",
+                len(rows), table,
+            )
+            recovered += len(rows)
+    return recovered
+
+
 async def poll_once(batch_size: int | None = None) -> int:
     """Claim and run up to batch_size scrape jobs and draft jobs; returns how
     many were claimed in total.
@@ -263,6 +295,15 @@ async def poll_once(batch_size: int | None = None) -> int:
 async def run_forever() -> None:
     settings = get_settings()
     log.info("worker loop started (poll every %.1fs)", settings.worker_poll_interval_seconds)
+    # On start, adopt whatever the previous process died holding. Restarting
+    # is the common case (a deploy, a local restart), so this runs before the
+    # first poll rather than waiting for the periodic sweep below.
+    try:
+        await recover_stale_jobs()
+    except Exception:
+        log.exception("stale job recovery failed at startup; continuing")
+
+    since_sweep = 0.0
     while True:
         try:
             claimed = await poll_once()
@@ -271,3 +312,12 @@ async def run_forever() -> None:
             claimed = 0
         if claimed == 0:
             await asyncio.sleep(settings.worker_poll_interval_seconds)
+            since_sweep += settings.worker_poll_interval_seconds
+            # A worker that dies while its peer keeps running would otherwise
+            # leave orphans until the next restart.
+            if since_sweep >= 120:
+                since_sweep = 0.0
+                try:
+                    await recover_stale_jobs()
+                except Exception:
+                    log.exception("stale job recovery failed; continuing")
