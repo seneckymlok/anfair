@@ -8,7 +8,23 @@ half that needs a live model. Cases here are drawn from real generated drafts
 
 import pytest
 
-from app.rag import _sk_number, draft_style_issues, template_only_fallback
+from app.rag import (
+    _sk_number,
+    draft_style_issues,
+    sender_prompt_block,
+    signature_block,
+    template_only_fallback,
+    with_signature,
+)
+
+SENDER = {
+    "sender_name": "Filip Hegedüs",
+    "sender_role": "konateľ",
+    "agency_name": "Free STP",
+    "services_description": "Robíme redizajn webov.",
+    "sender_email": "filip@freestp.sk",
+    "sender_website": "www.freestp.sk",
+}
 
 CLEAN = """Dobrý deň,
 
@@ -106,3 +122,60 @@ Do you have time for a short call?
 S pozdravom"""
     # The sign-off alone must not make an English body pass as Slovak.
     assert "does not read as Slovak" in draft_style_issues(english)
+
+
+# ------------------------------------------------------- sender identity ----
+
+def test_signature_is_assembled_from_settings_only():
+    signature = signature_block(SENDER)
+    assert signature.splitlines() == [
+        "Filip Hegedüs",
+        "konateľ",
+        "Free STP",
+        "filip@freestp.sk · www.freestp.sk",
+    ]
+
+
+def test_no_sender_name_means_no_signature():
+    """An unconfigured organization still gets a usable letter; it just ends
+    at the sign-off for them to complete by hand."""
+    assert signature_block({"agency_name": "Free STP"}) == ""
+    assert with_signature(CLEAN, {}) == CLEAN
+
+
+def test_signature_omits_missing_optional_lines():
+    signature = signature_block({"sender_name": "Jana Nová", "agency_name": "Studio"})
+    assert signature.splitlines() == ["Jana Nová", "Studio"]
+
+
+def test_signed_letter_passes_the_style_contract():
+    """The appended signature must not read as an invented sender when the
+    linter is told what the real one is."""
+    signed = with_signature(CLEAN, SENDER)
+    assert draft_style_issues(signed, signature_block(SENDER)) == []
+    # ...and without that context it is still correctly suspicious.
+    assert any(
+        "invented sender" in issue for issue in draft_style_issues(signed)
+    )
+
+
+def test_sender_prompt_block_offers_agency_but_forbids_contact_details():
+    block = sender_prompt_block(SENDER)
+    assert "Free STP" in block
+    assert "Robíme redizajn webov." in block
+    # The model is told not to write contact details into the body.
+    assert "signature" in block.lower()
+    # Personal contact data is never handed to the model as body material.
+    assert "filip@freestp.sk" not in block
+
+
+def test_sender_prompt_block_without_configuration():
+    block = sender_prompt_block({})
+    assert "not configured" in block
+
+
+def test_missing_greeting_is_caught():
+    """Observed live: a draft opened straight into "Všimli sme si", which in a
+    Slovak business letter reads as rude."""
+    no_greeting = CLEAN.split("\n\n", 1)[1]
+    assert "missing 'Dobrý deň' greeting" in draft_style_issues(no_greeting)

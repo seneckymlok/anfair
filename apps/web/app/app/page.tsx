@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
@@ -23,9 +24,15 @@ export default async function Home() {
     .maybeSingle();
   if (!membership) redirect("/onboarding");
 
-  const orgName =
-    (membership.organizations as unknown as { name: string } | null)?.name ??
-    "Vaša organizácia";
+  const { data: org } = await supabase
+    .from("organizations")
+    .select("name, sender_name")
+    .eq("id", membership.org_id)
+    .maybeSingle();
+  const orgName = org?.name ?? "Vaša organizácia";
+  // No configured sender means every letter ends unsigned; worth one quiet
+  // prompt rather than letting it be discovered at send time.
+  const senderMissing = !org?.sender_name;
 
   const recentIso = new Date(Date.now() - 15 * 60_000).toISOString();
   const [
@@ -150,6 +157,15 @@ export default async function Home() {
         <Wordmark height={19} />
         <div className="flex items-center gap-5 text-sm">
           <span className="hidden text-faint sm:inline">{orgName}</span>
+          <Link
+            href="/nastavenia"
+            className="t text-[13px] text-faint hover:text-ink"
+          >
+            Podpis
+            {senderMissing && (
+              <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-lime align-middle" />
+            )}
+          </Link>
           <span className="t flex items-center gap-2 rounded-full border border-edge px-3 py-1.5 text-[13px] text-muted">
             <span
               className={`inline-block h-1.5 w-1.5 rounded-full ${balance === 0 ? "bg-danger" : "bg-lime"}`}

@@ -63,10 +63,16 @@ LANGUAGE AND STYLE, all mandatory:
   buzzwords ("synergia", "inovatívne riešenia", "posunúť na ďalšiu úroveň"), and any
   phrase that sounds machine-generated.
 - Short: 4 to 8 sentences, one clear ask at the end (a brief call or a reply).
-- Do not invent a sender name or company. End with "S pozdravom" and nothing after it.
+- Open with "Dobrý deň," on its own line, then a blank line, then the body. A Slovak business
+  letter without a greeting reads as rude.
+- End with "S pozdravom" and nothing after it. Never write a name, a company or contact
+  details under the sign-off: the signature is attached afterwards from verified settings,
+  and anything you invent there would be wrong.
 
 FACTS:
 {facts_json}
+
+{sender_block}
 
 {lens_specific_instructions}
 
@@ -220,6 +226,83 @@ async def assemble_facts(lead_id) -> tuple[str, dict, list[str]]:
     return str(facts_id), facts, source_urls
 
 
+# ------------------------------------------------------ Sender identity ----
+
+SENDER_FIELDS = (
+    "sender_name", "sender_role", "agency_name", "services_description",
+    "sender_email", "sender_phone", "sender_website",
+)
+
+
+async def load_sender(org_id) -> dict:
+    """The organization's configured identity. Empty strings are treated as
+    unset so a half-filled settings form cannot produce a signature with a
+    blank line in it."""
+    pool = await get_pool()
+    row = await pool.fetchrow(
+        f"select name, {', '.join(SENDER_FIELDS)} from organizations where id = $1",
+        org_id,
+    )
+    if row is None:
+        return {}
+    sender = {k: (row[k] or "").strip() for k in SENDER_FIELDS}
+    # The registered organization name is the fallback trading name.
+    sender["agency_name"] = sender["agency_name"] or (row["name"] or "").strip()
+    return {k: v for k, v in sender.items() if v}
+
+
+def sender_prompt_block(sender: dict) -> str:
+    """What the drafting model may say about the sender. These are facts about
+    the agency, never about the recipient, so Step C's rule that the sender's
+    own offer is not a claim keeps them out of the validation surface."""
+    if not sender:
+        return (
+            "SENDER: not configured. Write on behalf of an unnamed marketing agency and do "
+            "not describe who the sender is."
+        )
+    lines = ["SENDER (true, and the only sender details you may reference):"]
+    if sender.get("agency_name"):
+        lines.append(f"- agency: {sender['agency_name']}")
+    if sender.get("services_description"):
+        lines.append(f"- what the agency does: {sender['services_description']}")
+    lines.append(
+        "You may state what this agency does when offering help. Do not write the sender's "
+        "name, email, phone or website into the body: they are attached as a signature."
+    )
+    return "\n".join(lines)
+
+
+def signature_block(sender: dict) -> str:
+    """The signature, assembled from verified settings. Deterministic on
+    purpose: this is the one part of the letter that must be exactly right,
+    and a model that guesses a phone number would be worse than no signature."""
+    if not sender.get("sender_name"):
+        return ""
+    lines = [sender["sender_name"]]
+    if sender.get("sender_role"):
+        lines.append(sender["sender_role"])
+    if sender.get("agency_name"):
+        lines.append(sender["agency_name"])
+    contact = [
+        sender[key]
+        for key in ("sender_email", "sender_phone", "sender_website")
+        if sender.get(key)
+    ]
+    if contact:
+        lines.append(" · ".join(contact))
+    return "\n".join(lines)
+
+
+def with_signature(body: str, sender: dict) -> str:
+    """Attach the signature under the model's sign-off. Returns the body
+    unchanged when no sender is configured, so an unconfigured org still gets
+    a usable letter it can sign by hand."""
+    signature = signature_block(sender)
+    if not signature:
+        return body
+    return f"{body.rstrip()}\n{signature}"
+
+
 # ---------------------------------------------------------------- Step B ----
 
 _DASH_RANGE = re.compile(r"(?<=\d)\s*[—–]\s*(?=\d)")
@@ -270,14 +353,20 @@ def _fold(text: str) -> str:
     )
 
 
-def draft_style_issues(text: str) -> list[str]:
+def draft_style_issues(text: str, signature: str = "") -> list[str]:
     """Deterministic style audit of a finished draft, in the same order the
     contract states the rules. Empty list means the draft honors the contract.
 
     Used by the eval harness as a hard gate and logged at runtime, where a
     style miss is worth knowing about but never worth failing a paid draft
-    over — the facts, not the prose, are what the product guarantees."""
+    over — the facts, not the prose, are what the product guarantees.
+
+    `signature` is the block this organization legitimately appends; passing
+    it lets a finished letter be linted without its own signature reading as
+    an invented sender."""
     issues: list[str] = []
+    if signature:
+        text = text.replace(signature, "").rstrip()
     folded = _fold(text)
 
     if re.search(r"[—–]", text):
@@ -294,6 +383,8 @@ def draft_style_issues(text: str) -> list[str]:
     for pattern in _SLOP_PATTERNS:
         if re.search(pattern, folded):
             issues.append(f"filler phrase: {pattern}")
+    if not folded.lstrip().startswith("dobry den"):
+        issues.append("missing 'Dobrý deň' greeting")
     if "s pozdravom" not in folded:
         issues.append("missing 'S pozdravom' sign-off")
     else:
@@ -310,10 +401,14 @@ def draft_style_issues(text: str) -> list[str]:
 
 
 async def step_b_draft(
-    facts: dict, lens_instructions: str, avoid_claims: list[str]
+    facts: dict,
+    lens_instructions: str,
+    avoid_claims: list[str],
+    sender: dict | None = None,
 ) -> str:
     system = STEP_B_SYSTEM.format(
         facts_json=json.dumps(facts, ensure_ascii=False, indent=2),
+        sender_block=sender_prompt_block(sender or {}),
         lens_specific_instructions=lens_instructions,
     )
     if avoid_claims:
@@ -429,11 +524,17 @@ async def draft_with_validation(lead_id, lens_instructions: str) -> DraftOutcome
     """The retry loop from docs/RAG_PIPELINE.md: draft -> validate, at most
     MAX_ATTEMPTS times; then the deterministic fallback + needs_manual_review."""
     pool = await get_pool()
+    org_id = await pool.fetchval("select org_id from leads where id = $1", lead_id)
+    sender = await load_sender(org_id)
     facts_id, facts, _ = await assemble_facts(lead_id)
 
     unsupported: list[str] = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        draft_text = await step_b_draft(facts, lens_instructions, unsupported)
+        body = await step_b_draft(facts, lens_instructions, unsupported, sender)
+        # Validation runs on the body alone: the signature is configuration,
+        # not a claim about the recipient, and feeding it to the fact-checker
+        # would invite it to flag the sender's own phone number.
+        draft_text = with_signature(body, sender)
         draft_id = await pool.fetchval(
             """insert into drafts (lead_id, facts_id, attempt_number, draft_text, model)
                values ($1, $2, $3, $4, $5) returning id""",
@@ -441,7 +542,7 @@ async def draft_with_validation(lead_id, lens_instructions: str) -> DraftOutcome
         )
 
         try:
-            valid, unsupported = await step_c_validate(facts, draft_text)
+            valid, unsupported = await step_c_validate(facts, body)
             result = "valid" if valid else "invalid"
         except Exception:
             log.exception("step C errored for draft %s", draft_id)
@@ -461,7 +562,7 @@ async def draft_with_validation(lead_id, lens_instructions: str) -> DraftOutcome
             )
 
     # Never ship a third unvalidated attempt.
-    fallback_text = template_only_fallback(facts)
+    fallback_text = with_signature(template_only_fallback(facts), sender)
     draft_id = await pool.fetchval(
         """insert into drafts (lead_id, facts_id, attempt_number, draft_text, model)
            values ($1, $2, $3, $4, 'template_fallback') returning id""",

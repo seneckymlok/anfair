@@ -127,7 +127,7 @@ async def test_chain_valid_first_attempt(monkeypatch):
     pool = await get_pool()
     _, lead_id = await _make_lead(pool)
 
-    async def fake_draft(facts, lens_instructions, avoid_claims):
+    async def fake_draft(facts, lens_instructions, avoid_claims, sender=None):
         assert avoid_claims == []
         return f"Your revenue grew {facts['revenue_growth_pct']}% last year."
 
@@ -158,7 +158,7 @@ async def test_chain_falls_back_after_two_invalid(monkeypatch):
 
     attempts_seen = []
 
-    async def fake_draft(facts, lens_instructions, avoid_claims):
+    async def fake_draft(facts, lens_instructions, avoid_claims, sender=None):
         attempts_seen.append(list(avoid_claims))
         return "You won Slovak Retailer of the Year 2025."  # never in facts
 

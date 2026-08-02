@@ -203,6 +203,54 @@ export async function updateLeadStatus(
   return { ok: true, message: "Stav aktualizovaný." };
 }
 
+/** The sender identity every draft is signed with. Stored on the
+ * organization (org_update restricts writes to owner/admin), never generated:
+ * the drafting model is forbidden from inventing a name, and the signature is
+ * attached by the orchestrator from exactly these values. */
+export async function saveSenderIdentity(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const supabase = await supabaseServer();
+  const { data: membership } = await supabase
+    .from("organization_members")
+    .select("org_id")
+    .limit(1)
+    .maybeSingle();
+  if (!membership) return { ok: false, message: "Chýba organizácia." };
+
+  const field = (name: string) => {
+    const value = String(formData.get(name) ?? "").trim();
+    return value.length > 0 ? value.slice(0, 300) : null;
+  };
+
+  const senderName = field("sender_name");
+  if (!senderName)
+    return { ok: false, message: "Meno odosielateľa je povinné." };
+
+  const email = field("sender_email");
+  if (email && !/^[^@\s]+@[^@\s.]+\.[^@\s]+$/.test(email))
+    return { ok: false, message: "E-mailová adresa nemá platný tvar." };
+
+  const { error } = await supabase
+    .from("organizations")
+    .update({
+      sender_name: senderName,
+      sender_role: field("sender_role"),
+      agency_name: field("agency_name"),
+      services_description: field("services_description"),
+      sender_email: email,
+      sender_phone: field("sender_phone"),
+      sender_website: field("sender_website"),
+    })
+    .eq("id", membership.org_id);
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/nastavenia");
+  revalidatePath("/app");
+  return { ok: true, message: "Podpis uložený. Nové listy ho už budú niesť." };
+}
+
 /** SOURCE gear, user-facing half: Anfair proposes its own targets from the
  * ingested registry pool — fresh SK companies the org has never touched. */
 export async function proposeTargets(
