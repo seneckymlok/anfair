@@ -1,38 +1,65 @@
-import Image from "next/image";
-
-// Intrinsic pixel dimensions of the source assets (public/brand) — used to
-// derive width from a requested height so both scale without distortion.
-const MARK = { w: 872, h: 900 };
-const WORDMARK = { w: 2013, h: 600 };
-
-/** The Anfair mark alone: an A with a tilted lime crossbar. Used as a
- * standalone glyph (greeting, auth screens' icon-only contexts). */
-export function Logo({ size = 24 }: { size?: number }) {
-  const width = Math.round((size * MARK.w) / MARK.h);
+/** The Anfair mark, drawn (not rastered) so it inherits the current accent and
+ * stays crisp at any size: a peaked A whose crossbar is a single tilted bar in
+ * the accent. The legs use currentColor; set text color on the parent. */
+export function Logo({
+  size = 24,
+  className = "",
+}: {
+  size?: number;
+  className?: string;
+}) {
   return (
-    <Image
-      src="/brand/mark.webp"
-      alt=""
-      width={width}
+    <svg
+      width={size}
       height={size}
-      priority
-      className="select-none"
-    />
+      viewBox="0 0 100 100"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      {/* the two legs */}
+      <path
+        d="M50 15 L18 90 M50 15 L82 90"
+        stroke="currentColor"
+        strokeWidth="12.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {/* the tilted crossbar: the accent, the one warm stroke */}
+      <path
+        d="M15 71 L85 51"
+        stroke="var(--lime)"
+        strokeWidth="13.5"
+        strokeLinecap="round"
+      />
+    </svg>
   );
 }
 
-/** The full "Anfair" wordmark — mark and type baked into one asset. Used
- * wherever the complete brand lockup belongs: header, auth screens. */
-export function Wordmark({ height = 22 }: { height?: number }) {
-  const width = Math.round((height * WORDMARK.w) / WORDMARK.h);
+/** The full "Anfair" lockup: the mark stands in as the capital A, with the
+ * remainder set in the body face. Baseline-nudged so the type sits with the
+ * mark rather than floating above it. */
+export function Wordmark({
+  height = 22,
+  className = "",
+}: {
+  height?: number;
+  className?: string;
+}) {
   return (
-    <Image
-      src="/brand/wordmark.webp"
-      alt="Anfair"
-      width={width}
-      height={height}
-      priority
-      className="select-none"
-    />
+    <span
+      className={`inline-flex select-none items-center text-ink ${className}`}
+      style={{ height }}
+      aria-label="Anfair"
+    >
+      <Logo size={Math.round(height * 1.18)} />
+      <span
+        aria-hidden="true"
+        className="font-sans font-semibold leading-none tracking-[-0.02em]"
+        style={{ fontSize: height * 0.94, marginLeft: height * -0.04 }}
+      >
+        nfair
+      </span>
+    </span>
   );
 }

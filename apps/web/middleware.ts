@@ -31,13 +31,16 @@ export async function middleware(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   const path = request.nextUrl.pathname;
-  const isPublic = path === "/login";
+  // The marketing landing ("/") and the auth screen are open to everyone; the
+  // app behind them is not.
+  const isPublic = path === "/" || path === "/login";
 
   if (!user && !isPublic) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
-  if (user && isPublic) {
-    return NextResponse.redirect(new URL("/", request.url));
+  // A signed-in user has no reason to sit on the auth screen; send them to the app.
+  if (user && path === "/login") {
+    return NextResponse.redirect(new URL("/app", request.url));
   }
   return response;
 }

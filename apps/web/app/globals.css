@@ -7,16 +7,16 @@
    the UI stays quiet. */
 
 :root {
-  --bg: #191a19;         /* cool-neutral black; lime wants no warmth in the base */
-  --surface: #222322;
-  --surface-2: #2a2b2a;
-  --border: #363835;
-  --border-2: #474a46;
-  --text: #eaece6;
-  --muted: #a0a49b;
-  --faint: #71756d;
-  --lime: #aee267;       /* tempered lime: the edge; spent sparingly */
-  --lime-strong: #c4f080;
+  --bg: #17181a;         /* cool-neutral black; the base stays quiet under the orange */
+  --surface: #202123;
+  --surface-2: #292a2c;
+  --border: #34363a;
+  --border-2: #474a50;
+  --text: #ecedf0;
+  --muted: #9ea1a8;
+  --faint: #6d7078;
+  --lime: #ff9500;       /* the edge; one warm accent, spent sparingly */
+  --lime-strong: #ffab3d;
   --green: #7fae7a;
   --red: #e05252;
 }
@@ -45,6 +45,26 @@ html {
   color: var(--text);
 }
 
+/* Lenis smooth-scroll (landing only). Keeps native scroll when Lenis isn't
+   mounted or reduced-motion is on. */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+.lenis.lenis-stopped {
+  overflow: hidden;
+}
+
+/* Keyboard focus: a warm ring, never the default blue halo. */
+:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 body {
   font-family: var(--font-figtree), system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -69,4 +89,75 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .rise { animation: none; }
+}
+
+/* ── landing: reveal-on-scroll ──────────────────────────────────
+   Elements start dropped and dim; the IntersectionObserver in
+   Reveal.tsx adds .in-view to lift them. Stagger via inline delay. */
+.reveal {
+  opacity: 0;
+  transform: translateY(18px);
+  transition: opacity 700ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+.reveal.in-view {
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
+/* ── landing: fine instrument grain over the near-black base ──── */
+.grain::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ── landing: the cursor that blinks in the draft demo ────────── */
+@keyframes caret {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.caret { animation: caret 1s step-end infinite; }
+
+/* ── landing: the source chip stamping in beside a verified fact ── */
+@keyframes stamp {
+  from { opacity: 0; transform: translateY(2px) scale(0.96); }
+  to   { opacity: 1; transform: none; }
+}
+.stamp { animation: stamp 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* one hairline, drawn from the left as a section enters */
+@keyframes draw-x {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+
+/* the audit scan-line sweeping down a captured site */
+@keyframes scan {
+  0%   { top: 0%; opacity: 0; }
+  8%   { opacity: 1; }
+  92%  { opacity: 1; }
+  100% { top: 100%; opacity: 0; }
+}
+.scanline {
+  animation: scan 1.6s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret { animation: none; }
+  .stamp { animation: none; }
+  .scanline { animation: none; opacity: 0; }
 }
