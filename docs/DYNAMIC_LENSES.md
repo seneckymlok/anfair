@@ -45,7 +45,8 @@ Agent, the Lens schema, or the RAG pipeline changes.
 
 Its only job is classification and routing: turn a natural-language prompt into a structured job
 spec, never generate facts. That keeps hallucination risk out of this step entirely, so it runs on
-`claude-haiku-4-5` with a strict tool schema, not free text.
+the provider's "fast" model (see `app/llm.py`; `claude-haiku-4-5` in this design-time sketch) with
+a strict tool schema, not free text.
 
 ```python
 # services/orchestrator/agent.py

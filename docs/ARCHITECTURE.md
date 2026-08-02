@@ -16,8 +16,16 @@ logic) but shares no runtime, no database, and no live data with it. This reposi
    dedicated Python/FastAPI service owns async scraping and orchestration, where Python's ecosystem
    (Playwright, BeautifulSoup, async task handling) earns its keep. Two runtimes, one clean boundary.
 2. **Relationship to STP OS: none at runtime.** Two permanent, separate products.
-3. **LLM provider: Claude only.** `claude-opus-4-8` drafts, `claude-haiku-4-5` classifies and
-   validates. No Gemini integration, no multi-provider abstraction layer.
+3. **LLM provider: a thin port, two adapters.** Every model call goes through
+   `services/orchestrator/app/llm.py`, which exposes exactly two operations — free text, and
+   schema-forced JSON — under two model roles ("draft" writes, "fast" classifies/validates).
+   Gemini and Claude are the adapters; whichever API key is set picks the provider
+   (`ANFAIR_LLM_PROVIDER` overrides). No LangChain, no framework: the port stays ~200 lines
+   because the product only makes those two shapes of call. Defaults: `gemini-3.5-flash` /
+   `gemini-3.1-flash-lite` on Gemini, `claude-opus-4-8` / `claude-haiku-4-5` on Claude.
+   *(Supersedes the original "Claude only" decision, 2026-08-02: development runs on the Gemini
+   free tier until there is budget for API credits; the port is what makes that reversible with
+   one env var.)*
 4. **Task infrastructure: a lightweight serverless queue**, not Celery+Redis. A Postgres-backed job
    table (`scrape_jobs`) polled by FastAPI worker processes, or Trigger.dev if a hosted queue is
    preferred later. No Redis to operate at this stage.
@@ -85,16 +93,16 @@ onboarding flow, flagged separately since that is a different, already-shipped c
 ```
 user types a prompt in apps/web
   -> POST /orchestrate (services/orchestrator)
-  -> Orchestrator Agent (Haiku, structured output) resolves { persona, region, industry, signals }
+  -> Orchestrator Agent (fast model, structured output) resolves { persona, region, industry, signals }
   -> scraper registry lookup: only scrapers matching persona + signals are selected
   -> jobs written to scrape_jobs, credits pre-checked and reserved per job
   -> workers execute jobs (registry pulls, website grading, ad-pixel detection, etc.)
   -> raw facts land in extraction_facts (Step A of the RAG chain, code only, no LLM)
-  -> for each qualifying lead, Step B (Opus) drafts outreach from extraction_facts only
-  -> Step C (Haiku) validates the draft against extraction_facts; on failure, retries with the
+  -> for each qualifying lead, Step B (draft model) drafts outreach from extraction_facts only
+  -> Step C (fast model) validates the draft against extraction_facts; on failure, retries with the
      unsupported claims named explicitly, up to 2 times, then falls back to a template-only send
   -> validated drafts and lead records appear in apps/web for review and outreach
 ```
 
-Every step that costs money (a scraper run, an Opus call, a Haiku call) is metered through the
+Every step that costs money (a scraper run, a draft-model call, a fast-model call) is metered through the
 credit middleware described in `BILLING.md` before it executes, not after.

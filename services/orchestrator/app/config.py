@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,7 +17,14 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://postgres:postgres@127.0.0.1:54332/postgres"
     supabase_url: str = "http://127.0.0.1:54331"
+    # LLM provider. Explicit llm_provider wins; when unset, whichever API key
+    # is present decides (Gemini wins a tie). Per-role model overrides beat the
+    # provider defaults in llm.DEFAULT_MODELS.
+    llm_provider: Literal["anthropic", "gemini"] | None = None
     anthropic_api_key: str | None = None
+    gemini_api_key: str | None = None
+    llm_draft_model: str | None = None
+    llm_fast_model: str | None = None
     # Google PageSpeed Insights key (free); without it tech_failure_grade
     # returns a null mobile_lighthouse_score with a recorded reason.
     psi_api_key: str | None = None

@@ -5,9 +5,10 @@ company row or a succeeded scrape job result, each of which traces to a
 specific registry response or regex match. That, not any prompt, is the
 guardrail Steps B and C build on.
 
-Step B drafts with claude-opus-4-8 (bounded writing task — no thinking, low
-max_tokens). Step C fact-checks with claude-haiku-4-5 through a forced strict
-tool so the verdict is machine-parseable. Two failed validations in a row fall
+Step B drafts with the provider's "draft" model (bounded writing task — no
+thinking, low max_tokens). Step C fact-checks with the "fast" model through a
+schema-forced call so the verdict is machine-parseable (see llm.py for the
+provider port). Two failed validations in a row fall
 back to a deterministic template and mark the lead needs_manual_review; a
 third unvalidated LLM attempt is never shipped.
 
@@ -20,15 +21,11 @@ import json
 import logging
 from dataclasses import dataclass
 
-from anthropic import AsyncAnthropic
-
-from .config import get_settings
 from .db import get_pool
+from .llm import get_provider, model_name
 
 log = logging.getLogger("anfair.rag")
 
-DRAFT_MODEL = "claude-opus-4-8"
-VALIDATE_MODEL = "claude-haiku-4-5"
 MAX_ATTEMPTS = 2
 
 STEP_B_SYSTEM = """You are drafting a single, short cold outreach email on behalf of a marketing agency.
@@ -60,18 +57,13 @@ claim, decide:
 
 If any claim is UNSUPPORTED, the draft is invalid. Do not rewrite the email yourself."""
 
-_VALIDATION_TOOL = {
-    "name": "report_validation",
-    "description": "Report whether the draft only states supported or computable facts.",
-    "strict": True,
-    "input_schema": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["valid", "unsupported_claims"],
-        "properties": {
-            "valid": {"type": "boolean"},
-            "unsupported_claims": {"type": "array", "items": {"type": "string"}},
-        },
+_VALIDATION_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["valid", "unsupported_claims"],
+    "properties": {
+        "valid": {"type": "boolean"},
+        "unsupported_claims": {"type": "array", "items": {"type": "string"}},
     },
 }
 
@@ -80,10 +72,6 @@ _REGISTRY_URLS = {
     "SK": "https://api.statistics.sk/rpo/v1",
     "CZ": "https://ares.gov.cz/ekonomicke-subjekty-v-be/rest/ekonomicke-subjekty",
 }
-
-
-class RagNotConfigured(Exception):
-    """No Anthropic API key; routes turn this into a 503."""
 
 
 @dataclass
@@ -95,13 +83,6 @@ class DraftOutcome:
     fallback_used: bool
     unsupported_claims: list[str]
     facts: dict
-
-
-def _client() -> AsyncAnthropic:
-    settings = get_settings()
-    if not settings.anthropic_api_key:
-        raise RagNotConfigured()
-    return AsyncAnthropic(api_key=settings.anthropic_api_key)
 
 
 # ---------------------------------------------------------------- Step A ----
@@ -154,6 +135,10 @@ async def assemble_facts(lead_id) -> tuple[str, dict, list[str]]:
         ):
             if fin.get(key) is not None:
                 facts[key] = fin[key]
+        if "revenue_previous_year" in facts or "revenue_current_year" in facts:
+            # RegisterUZ statements are EUR; without this the draft model has
+            # to guess a currency, which Step C then (correctly) rejects.
+            facts["revenue_currency"] = "EUR"
         source_urls.append("https://www.registeruz.sk/cruz-public/api")
 
     if "ad_pixel_detect" in results:
@@ -204,40 +189,33 @@ async def step_b_draft(
             "claims. Do not repeat them or anything like them:\n"
             + "\n".join(f"- {claim}" for claim in avoid_claims)
         )
-    response = await _client().messages.create(
-        model=DRAFT_MODEL,
-        max_tokens=1024,
+    return await get_provider().generate_text(
+        role="draft",
         system=system,
-        messages=[{"role": "user", "content": "Write the outreach email now."}],
+        user="Write the outreach email now.",
+        max_tokens=1024,
     )
-    return "".join(
-        block.text for block in response.content if block.type == "text"
-    ).strip()
 
 
 # ---------------------------------------------------------------- Step C ----
 
 async def step_c_validate(facts: dict, draft_text: str) -> tuple[bool, list[str]]:
-    response = await _client().messages.create(
-        model=VALIDATE_MODEL,
-        max_tokens=1024,
+    result = await get_provider().generate_structured(
+        role="fast",
         system=STEP_C_SYSTEM,
-        messages=[
-            {
-                "role": "user",
-                "content": (
-                    "VERIFIED FACTS:\n"
-                    + json.dumps(facts, ensure_ascii=False, indent=2)
-                    + "\n\nDRAFTED EMAIL:\n"
-                    + draft_text
-                ),
-            }
-        ],
-        tools=[_VALIDATION_TOOL],
-        tool_choice={"type": "tool", "name": "report_validation"},
+        user=(
+            "VERIFIED FACTS:\n"
+            + json.dumps(facts, ensure_ascii=False, indent=2)
+            + "\n\nDRAFTED EMAIL:\n"
+            + draft_text
+        ),
+        schema=_VALIDATION_SCHEMA,
+        tool_name="report_validation",
+        tool_description="Report whether the draft only states supported or computable facts.",
+        max_tokens=1024,
+        strict=True,
     )
-    tool_use = next(block for block in response.content if block.type == "tool_use")
-    return bool(tool_use.input["valid"]), list(tool_use.input["unsupported_claims"])
+    return bool(result["valid"]), list(result["unsupported_claims"])
 
 
 # ------------------------------------------------------------- Fallback ----
@@ -288,7 +266,7 @@ async def draft_with_validation(lead_id, lens_instructions: str) -> DraftOutcome
         draft_id = await pool.fetchval(
             """insert into drafts (lead_id, facts_id, attempt_number, draft_text, model)
                values ($1, $2, $3, $4, $5) returning id""",
-            lead_id, facts_id, attempt, draft_text, DRAFT_MODEL,
+            lead_id, facts_id, attempt, draft_text, model_name("draft"),
         )
 
         try:
@@ -301,7 +279,7 @@ async def draft_with_validation(lead_id, lens_instructions: str) -> DraftOutcome
         await pool.execute(
             """insert into draft_validations (draft_id, result, unsupported_claims, model)
                values ($1, $2, $3, $4)""",
-            draft_id, result, unsupported, VALIDATE_MODEL,
+            draft_id, result, unsupported, model_name("fast"),
         )
 
         if valid:

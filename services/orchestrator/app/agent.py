@@ -1,17 +1,16 @@
 """The Orchestrator Agent from docs/DYNAMIC_LENSES.md.
 
 Classification and routing only: it turns a natural-language prompt into a
-structured LensRequest via a forced tool call on claude-haiku-4-5. It never
-looks up facts and never drafts anything, which is what keeps hallucination
-risk out of this step entirely.
+structured LensRequest via a schema-forced call on the provider's "fast"
+model (see llm.py). It never looks up facts and never drafts anything, which
+is what keeps hallucination risk out of this step entirely.
 """
 
 from typing import Literal
 
-from anthropic import AsyncAnthropic
 from pydantic import BaseModel, Field
 
-from .config import get_settings
+from .llm import get_provider
 
 Persona = Literal[
     "web_agency",
@@ -55,35 +54,28 @@ class LensRequest(BaseModel):
 
 ORCHESTRATOR_SYSTEM = """You classify a lead-generation request into a structured spec.
 You do not look up any facts and you do not draft anything. You only choose values from the
-enums and signal names given to you. If the user's request doesn't clearly map to a known
-persona, choose "custom" and put their intent into industry_keywords. If no region is stated,
-default to "SK". Translate any named industry into NACE code prefixes; if the
-user gives a number of companies, use it (cap 25)."""
+enums and signal names given to you.
 
+persona means WHO IS HUNTING — the trade of the user running this search — never the kind of
+company being hunted. A prompt about targets' weak/slow/outdated websites, ads, ad spend,
+conversions, or revenue growth is a "performance_marketer" (or "web_agency" when the work named
+is web design/redesign itself). Recruiting or hiring intent -> "headhunter". Selling software
+to the targets -> "saas_sales". Property -> "b2b_real_estate". When no persona is clearly
+signalled but the prompt cares about targets' growth, marketing, or website quality, prefer
+"performance_marketer"; use "custom" only when nothing plausibly fits.
 
-class AgentNotConfigured(Exception):
-    """Raised when no Anthropic API key is configured; routes turn this into a 503."""
+If no region is stated, default to "SK". Translate any named industry into NACE code prefixes;
+if the user gives a number of companies, use it (cap 25)."""
 
 
 async def resolve_lens_request(prompt: str) -> LensRequest:
-    settings = get_settings()
-    if not settings.anthropic_api_key:
-        raise AgentNotConfigured()
-
-    client = AsyncAnthropic(api_key=settings.anthropic_api_key)
-    result = await client.messages.create(
-        model="claude-haiku-4-5",
-        max_tokens=512,
+    result = await get_provider().generate_structured(
+        role="fast",
         system=ORCHESTRATOR_SYSTEM,
-        messages=[{"role": "user", "content": prompt}],
-        tools=[
-            {
-                "name": "resolve_lens",
-                "description": "Return the structured lens request for this prompt.",
-                "input_schema": LensRequest.model_json_schema(),
-            }
-        ],
-        tool_choice={"type": "tool", "name": "resolve_lens"},
+        user=prompt,
+        schema=LensRequest.model_json_schema(),
+        tool_name="resolve_lens",
+        tool_description="Return the structured lens request for this prompt.",
+        max_tokens=512,
     )
-    tool_use = next(block for block in result.content if block.type == "tool_use")
-    return LensRequest.model_validate(tool_use.input)
+    return LensRequest.model_validate(result)

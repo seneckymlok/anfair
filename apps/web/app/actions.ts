@@ -46,7 +46,7 @@ export async function createOrganization(
     }));
   }
   if (error) return { ok: false, message: error.message };
-  redirect("/");
+  redirect("/app");
 }
 
 type Target = { country: string; ico: string; url?: string; name?: string };
@@ -101,12 +101,14 @@ export async function runHunt(
     return { ok: false, message: "Out of Hunter Credits. Top up to keep hunting." };
   if (status === 503)
     return { ok: false, message: "The AI engine isn't configured yet (missing API key)." };
-  if (status === 422 && body?.detail?.error === "no_matching_companies")
+  // The engine's 422s carry a human-readable reason (no matching companies,
+  // no lens for the parsed persona, ...) — always relay it.
+  if (status === 422 && typeof body?.detail?.message === "string")
     return { ok: false, message: body.detail.message };
   if (status !== 200)
     return { ok: false, message: `Engine error (${status}).`, detail: body };
 
-  revalidatePath("/");
+  revalidatePath("/app");
   const enqueued = Object.entries(body.jobs_enqueued as Record<string, number>)
     .map(([k, v]) => `${k}×${v}`)
     .join(", ");
@@ -138,7 +140,7 @@ export async function draftLead(
   if (status !== 200)
     return { ok: false, message: `Draft failed (${status}).`, detail: body };
 
-  revalidatePath("/");
+  revalidatePath("/app");
   return { ok: true, message: "Draft ready.", detail: body };
 }
 
@@ -201,7 +203,7 @@ export async function updateLeadStatus(
     });
   }
 
-  revalidatePath("/");
+  revalidatePath("/app");
   return { ok: true, message: `Moved to ${toStatus.replaceAll("_", " ")}.` };
 }
 

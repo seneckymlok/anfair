@@ -183,14 +183,28 @@ async def test_chain_falls_back_after_two_invalid(monkeypatch):
         "select attempt_number, model from drafts where lead_id = $1 order by attempt_number",
         lead_id,
     )
+    # LLM attempts carry the draft-role model label (whatever provider the
+    # environment resolves to); only the fallback is marked as such.
+    from app.llm import model_name
+
+    draft_label = model_name("draft")
     assert [d["model"] for d in drafts] == [
-        "claude-opus-4-8", "claude-opus-4-8", "template_fallback",
+        draft_label, draft_label, "template_fallback",
     ]
     await close_pool()
 
 
 @pytest.mark.asyncio
-async def test_draft_route_billing_contract():
+async def test_draft_route_billing_contract(monkeypatch):
+    # Simulate the unconfigured state explicitly: a developer .env with a real
+    # key must not turn this into a live LLM call.
+    from app.llm import LLMNotConfigured
+
+    def unconfigured():
+        raise LLMNotConfigured()
+
+    monkeypatch.setattr("app.rag.get_provider", unconfigured)
+
     token = await _sign_in()
     pool = await get_pool()
     org_id, lead_id = await _make_lead(pool)
@@ -206,7 +220,7 @@ async def test_draft_route_billing_contract():
         resp = await client.post(f"/leads/{lead_id}/draft", headers=headers)
         assert resp.status_code == 402
 
-        # Funded but no ANTHROPIC_API_KEY -> 503, and both charges refunded.
+        # Funded but no LLM provider configured -> 503, and both charges refunded.
         await pool.execute(
             "update internal_wallets set balance_credits = 50 where org_id = $1", org_id
         )

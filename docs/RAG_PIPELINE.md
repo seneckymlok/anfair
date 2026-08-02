@@ -3,6 +3,11 @@
 Three nodes, each with a narrow job, so no single call is responsible for both knowing facts and
 writing good prose. Step A never touches an LLM at all — that is the actual guardrail, not a prompt.
 
+> Model names below (`claude-opus-4-8`, `claude-haiku-4-5`) are the design-time originals. Since
+> the provider port landed (`services/orchestrator/app/llm.py`, ARCHITECTURE.md decision 3), Step B
+> runs on the provider's "draft" model and Step C on its "fast" model — Gemini by default today.
+> The chain's logic is unchanged.
+
 ## Schema
 
 ```sql

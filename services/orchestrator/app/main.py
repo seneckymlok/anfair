@@ -22,10 +22,11 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from . import credits, rag, worker
-from .agent import AgentNotConfigured, LensRequest, resolve_lens_request
+from .agent import LensRequest, resolve_lens_request
 from .auth import Identity, get_identity
 from .credits import require_credits
 from .db import close_pool, get_pool
+from .llm import LLMNotConfigured
 from .scrapers import SCRAPERS
 
 logging.basicConfig(level=logging.INFO)
@@ -130,13 +131,16 @@ async def orchestrate(
     # itself cannot run, give it back — nothing was produced.
     try:
         lens_request = await resolve_lens_request(body.prompt)
-    except AgentNotConfigured:
+    except LLMNotConfigured:
         await credits.refund(identity.org_id, "ai.orchestrator_parse")
         raise HTTPException(
             status_code=503,
             detail={
                 "error": "not_configured",
-                "message": "ANTHROPIC_API_KEY is not set on the orchestrator.",
+                "message": (
+                    "No LLM provider is configured on the orchestrator. Set "
+                    "ANFAIR_GEMINI_API_KEY or ANFAIR_ANTHROPIC_API_KEY."
+                ),
             },
         )
     except Exception as exc:
@@ -347,14 +351,17 @@ async def draft_lead(
 
     try:
         outcome = await rag.draft_with_validation(lead_id, lens_instructions)
-    except rag.RagNotConfigured:
+    except LLMNotConfigured:
         for action in charged:
             await credits.refund(identity.org_id, action, "lead", lead_id)
         raise HTTPException(
             status_code=503,
             detail={
                 "error": "not_configured",
-                "message": "ANTHROPIC_API_KEY is not set on the orchestrator.",
+                "message": (
+                    "No LLM provider is configured on the orchestrator. Set "
+                    "ANFAIR_GEMINI_API_KEY or ANFAIR_ANTHROPIC_API_KEY."
+                ),
             },
         )
     except Exception as exc:
