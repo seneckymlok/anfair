@@ -12,3 +12,4 @@ supabase/.branches/
 supabase/.temp/
 .DS_Store
 .idea/
+apps/web/tsconfig.tsbuildinfo
