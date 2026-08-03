@@ -56,8 +56,16 @@ An absence silences a topic; it never becomes a sentence. If the only thing you 
 topic is that nothing was found, write nothing about that topic at all.
 
 Choose the two or three facts that make the strongest case and build the email on those. This is
-a letter, not a scan report: do not enumerate every field, and do not mention a technology
-version unless it carries the argument.
+a letter, not a scan report: do not enumerate every field.
+
+Naming a technology is not an argument. "beží na WordPress s Google Tag Managerom" tells the
+recipient something they already know and proves nothing is wrong. Mention the stack only when a
+specific fact makes it a problem you can name, such as a version years out of date. If you cannot
+say what is wrong with it, leave it out entirely.
+
+Never build a contrast the facts do not support. "Aj keď používate Google Ads, váš web beží na
+WordPress" implies those two things conflict; they do not, and a reader who spots the empty
+contrast stops trusting the rest of the letter.
 
 WHY NOW. If the facts contain public_contract_* fields, that is a public contract this company
 recently won, and it is the reason you are writing today rather than last year. Open with it,
@@ -77,6 +85,9 @@ LANGUAGE AND STYLE, all mandatory:
 - Short: 4 to 8 sentences, one clear ask at the end (a brief call or a reply).
 - Open with "Dobrý deň," on its own line, then a blank line, then the body. A Slovak business
   letter without a greeting reads as rude.
+- Break the body into two or three short paragraphs separated by blank lines, each at most three
+  sentences, with the ask in its own final paragraph. One unbroken block reads as a machine
+  emptying its notes.
 - End with "S pozdravom" and nothing after it. Never write a name, a company or contact
   details under the sign-off: the signature is attached afterwards from verified settings,
   and anything you invent there would be wrong.
@@ -366,9 +377,17 @@ def _strip_dashes(text: str) -> str:
 # digit must not be part of a longer word.
 _DECIMAL_DOT = re.compile(r"(?<![\w.])(\d+)\.(\d+)(?![\d.])(?![\w])")
 _PERCENT_GAP = re.compile(r"(?<=\d)%")
+# "60,537,345" is an English-trained model grouping thousands with commas.
+# Slovak groups with spaces, and a comma there reads as a decimal point, so
+# the figure is not merely ugly, it is ambiguous. Requiring at least one full
+# group of exactly three digits keeps genuine decimals ("21,9") untouched.
+_ENGLISH_THOUSANDS = re.compile(r"(?<![\d,.])(\d{1,3}(?:,\d{3})+)(?![\d,])")
 
 
 def _slovak_typography(text: str) -> str:
+    text = _ENGLISH_THOUSANDS.sub(
+        lambda m: m.group(1).replace(",", " "), text
+    )
     text = _DECIMAL_DOT.sub(r"\1,\2", text)
     # Non-breaking space: the number and its unit must not split across lines.
     return _PERCENT_GAP.sub(" %", text)
@@ -391,6 +410,12 @@ _SLOP_PATTERNS = (
     r"spickov[ye] sluzby",
     r"ako iste viete",
     r"dovolujem si vas oslovit s ponukou",
+    # Generic appeals to what other companies do. They say nothing about this
+    # recipient, they are unverifiable, and they are the tell of a template.
+    # All three observed in live drafts.
+    r"mnoh[eé] (firmy|spolocnosti)",
+    r"firm[ay]m? ako (je )?t[aá] va[sš]a",
+    r"v[aä]c[sš]ina firiem",
 )
 
 # Reporting what the scan did NOT find. True, but it tells the recipient
@@ -468,6 +493,41 @@ def draft_style_issues(text: str, signature: str = "") -> list[str]:
     sentences = [s for s in re.split(r"[.?!]\s", text) if len(s.strip()) > 15]
     if len(sentences) > 10:
         issues.append(f"too long: {len(sentences)} sentences")
+    issues.extend(_shape_issues(text))
+    return issues
+
+
+_MAX_SENTENCES_PER_PARAGRAPH = 4
+
+
+def _shape_issues(text: str) -> list[str]:
+    """Paragraph structure, checked rather than merely requested.
+
+    Observed on the DATALAN letter: every fact was sourced and correct, and
+    the whole argument arrived as one unbroken block, which is what a machine
+    emptying its notes looks like. The prompt asks for two or three short
+    paragraphs; this is what notices when it does not happen."""
+    body = re.split(r"(?i)s pozdravom", text)[0]
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+    # The greeting is its own paragraph and is not part of the argument.
+    if paragraphs and _fold(paragraphs[0]).startswith("dobry den"):
+        paragraphs = paragraphs[1:]
+    if not paragraphs:
+        return []
+
+    issues: list[str] = []
+    for paragraph in paragraphs:
+        lines = [line for line in paragraph.splitlines() if line.strip()]
+        # A bulleted list is not a wall of text: each item is its own line and
+        # reads as a list. The fallback template is built that way on purpose.
+        if lines and sum(1 for l in lines if l.lstrip().startswith("- ")) >= len(lines) - 1:
+            continue
+        count = len(
+            [s for s in re.split(r"[.?!]\s", paragraph) if len(s.strip()) > 15]
+        )
+        if count > _MAX_SENTENCES_PER_PARAGRAPH:
+            issues.append(f"wall of text: {count} sentences in one paragraph")
+            break
     return issues
 
 

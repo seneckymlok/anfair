@@ -298,3 +298,98 @@ def test_fallback_never_promises_a_list_it_cannot_deliver():
     assert "- " not in text
     assert "kto u vás rieši" in text
     assert draft_style_issues(text) == []
+
+
+def test_wall_of_text_is_caught():
+    """Observed on the DATALAN letter: every fact sourced and correct, and the
+    whole argument delivered as one unbroken block."""
+    blob = """Dobrý deň,
+
+Zaznamenali sme, že ste získali rámcovú dohodu na dodávky techniky. Pri takomto
+raste je spoľahlivý web kľúčový. Vaše mobilné skóre je 37, čo naznačuje priestor
+na zlepšenie. Ponúkame redizajn webov a zrýchľovanie stránok. Rád by som vám to
+predstavil na krátkom hovore.
+
+S pozdravom"""
+    assert any("wall of text" in issue for issue in draft_style_issues(blob))
+
+
+def test_well_shaped_letter_passes():
+    shaped = """Dobrý deň,
+
+Zaznamenali sme, že ste získali rámcovú dohodu na dodávky techniky pre
+Katolícku univerzitu v Ružomberku.
+
+Vaše mobilné skóre Lighthouse je 37 zo 100. Pri takto veľkej zákazke je to
+škoda, lebo web je prvé, čo si partner overí.
+
+Máte čas na krátky hovor budúci týždeň?
+
+S pozdravom"""
+    assert draft_style_issues(shaped) == []
+
+
+def test_greeting_is_not_counted_as_a_paragraph():
+    """A two-sentence body must not be judged by the greeting above it."""
+    short = "Dobrý deň,\n\nVaše skóre je 37 zo 100. Máte čas na hovor?\n\nS pozdravom"
+    assert draft_style_issues(short) == []
+
+
+def test_a_bulleted_list_is_not_a_wall_of_text():
+    """The fallback template is a list by design; judging it as prose would
+    condemn the one letter shape that can never hallucinate."""
+    listed = """Dobrý deň,
+
+pozreli sme si NEOXX a. s. a všimli sme si niekoľko konkrétnych vecí:
+- Tržby medziročne vzrástli o 252 %.
+- Na vašom webe beží aktívne meranie reklamy: Google Ads, Meta.
+- Rýchlosť vášho webu na mobile má skóre 45/100.
+- Váš web nemá platné HTTPS zabezpečenie.
+- V pätičke webu je stále uvedený rok 2021.
+
+Ak vám niektorý z bodov stojí za krátky hovor, radi prejdeme detaily.
+
+S pozdravom"""
+    assert draft_style_issues(listed) == []
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        # Observed on the DATALAN letter: American grouping in a Slovak
+        # sentence, where a comma reads as a decimal point.
+        ("vzrástli na 60,537,345 EUR", "vzrástli na 60 537 345 EUR"),
+        ("tržby 1,250,000 EUR", "tržby 1 250 000 EUR"),
+        # A genuine Slovak decimal must survive.
+        ("rast o 21,9 %", "rast o 21,9 %"),
+        ("skóre 37 zo 100", "skóre 37 zo 100"),
+    ],
+)
+def test_english_thousand_separators_are_converted(raw, expected):
+    assert _slovak_typography(raw) == expected
+
+
+def test_regrouped_number_becomes_checkable_again():
+    """The guard could not parse "60,537,345" and skipped it silently. Once
+    the grouping is Slovak, the figure is verifiable like any other."""
+    facts = {"revenue_current_year": 60537345.0}
+    assert unsupported_numbers(_slovak_typography("tržby 60,537,345 EUR"), facts) == []
+    # Groups are joined by U+00A0, so the figure reported back carries it too.
+    assert unsupported_numbers(
+        _slovak_typography("tržby 99,999,999 EUR"), facts
+    ) == ["99\u00a0999\u00a0999"]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Pri takom úspechu sa mnohé firmy rozhodnú aktualizovať web.",
+        "Pomáhame firmám ako je tá vaša s redizajnom.",
+        "Väčšina firiem v tomto období investuje do webu.",
+    ],
+)
+def test_generic_appeals_to_other_companies_are_caught(phrase):
+    """All three observed live. They say nothing about this recipient, cannot
+    be verified, and are the tell of a template."""
+    text = f"Dobrý deň,\n\n{phrase}\n\nS pozdravom"
+    assert any("filler phrase" in issue for issue in draft_style_issues(text))
