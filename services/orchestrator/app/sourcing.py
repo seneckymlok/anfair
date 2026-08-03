@@ -13,11 +13,14 @@ Run:  ./.venv/bin/python -m app.sourcing [unit_count]
 """
 
 import asyncio
+import logging
 import sys
 
 import httpx
 
 from .db import close_pool, get_pool
+
+log = logging.getLogger("anfair.sourcing")
 
 CRUZ = "https://www.registeruz.sk/cruz-public/api"
 # Enumerating from unit id 0 walks 1991-vintage companies — a pool of corpses
@@ -27,6 +30,14 @@ CRUZ = "https://www.registeruz.sk/cruz-public/api"
 # of resuming an enumeration with different semantics.
 SINCE = "2024-01-01"
 CURSOR_KEY = f"registeruz_units_{SINCE}"
+# Unit ids are handed out chronologically, and everything below this belongs to
+# companies registered in the early 1990s: mostly dissolved, rarely filing, and
+# almost never holding a website. A fresh database starts its cursor at zero and
+# would spend its first thousand pages walking them, which is exactly what the
+# production deployment did on its first night (10 companies kept out of 500
+# units seen). Starting inside the modern band is not a filter, it is a
+# starting line.
+MODERN_UNIT_FLOOR = 1_750_000
 _KEEP_FORMS = {"112", "121"}  # s.r.o., a.s. — the shell-company filter
 _DEAD_MARKERS = ("v likvidácii", "v konkurze")
 
@@ -45,6 +56,12 @@ async def ingest(unit_count: int = 200) -> dict:
            returning last_id""",
         CURSOR_KEY,
     )
+    if last_id < MODERN_UNIT_FLOOR:
+        log.info(
+            "cursor %d is below the modern band; starting at %d",
+            last_id, MODERN_UNIT_FLOOR,
+        )
+        last_id = MODERN_UNIT_FLOOR
 
     transport = httpx.AsyncHTTPTransport(retries=2)
     limits = httpx.Limits(max_connections=4)
