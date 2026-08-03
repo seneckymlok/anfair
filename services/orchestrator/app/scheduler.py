@@ -30,9 +30,11 @@ from .db import close_pool, get_pool
 log = logging.getLogger("anfair.scheduler")
 
 TICK_SECONDS = 60
-# How many registry units one growth pass walks. Small on purpose: the pool
-# should widen continuously rather than in bursts that hammer the source.
-POOL_GROWTH_UNITS = 500
+# How many registry units one growth pass walks. Measured at ~36 units a
+# second, so this is roughly 90 seconds of work and yields ~700 companies.
+# Paired with the three-hour cadence in 0027 that is ~5 000 companies a day,
+# which walks the whole 2024-onward band in about a month.
+POOL_GROWTH_UNITS = 3000
 # The award feed only needs the days since the last successful pull, but a
 # wider window is nearly free and heals a few missed days after downtime.
 TED_WINDOW_DAYS = 7

@@ -7,7 +7,9 @@ them as companies rows tagged source='registeruz_ingest'. Those rows are what
 "propose targets" draws from — Anfair bringing its own targets instead of
 waiting for pasted ones.
 
-Politeness matches financial_growth: 4 concurrent requests, connect retries.
+Twelve concurrent detail fetches with connect retries, and one batched
+write per page: the round trips to a database on another continent cost
+more than every fetch on the page put together.
 
 Run:  ./.venv/bin/python -m app.sourcing [unit_count]
 """
@@ -38,6 +40,10 @@ CURSOR_KEY = f"registeruz_units_{SINCE}"
 # units seen). Starting inside the modern band is not a filter, it is a
 # starting line.
 MODERN_UNIT_FLOOR = 1_750_000
+# Measured against the live API: 4 concurrent detail fetches move ~7 companies
+# a second, 16 move ~13. Twelve takes most of that gain while staying a
+# reasonable neighbour to somebody's public service.
+_CONCURRENCY = 12
 _KEEP_FORMS = {"112", "121"}  # s.r.o., a.s. — the shell-company filter
 _DEAD_MARKERS = ("v likvidácii", "v konkurze")
 
@@ -63,8 +69,9 @@ async def ingest(unit_count: int = 200) -> dict:
         )
         last_id = MODERN_UNIT_FLOOR
 
+    gate = asyncio.Semaphore(_CONCURRENCY)
     transport = httpx.AsyncHTTPTransport(retries=2)
-    limits = httpx.Limits(max_connections=4)
+    limits = httpx.Limits(max_connections=_CONCURRENCY)
     seen = kept = 0
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(20.0), transport=transport, limits=limits
@@ -79,10 +86,18 @@ async def ingest(unit_count: int = 200) -> dict:
             if not ids:
                 break
 
+            async def _detail(uid):
+                async with gate:
+                    return await _get(client, "uctovna-jednotka", id=uid)
+
             details = await asyncio.gather(
-                *(_get(client, "uctovna-jednotka", id=uid) for uid in ids),
-                return_exceptions=True,
+                *(_detail(uid) for uid in ids), return_exceptions=True
             )
+
+            # Collected, then written once. One round trip per company to a
+            # database on another continent costs more than every fetch on the
+            # page put together.
+            batch: list[tuple] = []
             for detail in details:
                 if isinstance(detail, Exception):
                     continue
@@ -103,20 +118,25 @@ async def ingest(unit_count: int = 200) -> dict:
                             detail.get("idUctovnychZavierok") or []
                         )
                     }
-                    await pool.execute(
-                        """insert into companies
-                             (country, ico, name, nace_code, region, source, raw)
-                           values ('SK', $1, $2, $3, $4, 'registeruz_ingest', $5)
-                           on conflict (country, ico) do update
-                             set name = excluded.name,
-                                 nace_code = excluded.nace_code,
-                                 region = excluded.region,
-                                 raw = companies.raw || excluded.raw,
-                                 updated_at = now()""",
+                    batch.append((
                         detail["ico"], detail["nazovUJ"],
                         detail.get("skNace"), detail.get("kraj"), hints,
-                    )
-                    kept += 1
+                    ))
+
+            if batch:
+                await pool.executemany(
+                    """insert into companies
+                         (country, ico, name, nace_code, region, source, raw)
+                       values ('SK', $1, $2, $3, $4, 'registeruz_ingest', $5)
+                       on conflict (country, ico) do update
+                         set name = excluded.name,
+                             nace_code = excluded.nace_code,
+                             region = excluded.region,
+                             raw = companies.raw || excluded.raw,
+                             updated_at = now()""",
+                    batch,
+                )
+                kept += len(batch)
 
             last_id = ids[-1]
             await pool.execute(
