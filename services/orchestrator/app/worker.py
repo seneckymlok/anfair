@@ -123,6 +123,15 @@ async def _execute_job(job) -> None:
 
     await _finish(job["id"], "succeeded", result=result)
 
+    if key in ("contact_discovery", "registry_lookup"):
+        # Contacts are the product of two different scrapers, so they are
+        # persisted here rather than in either one. Never fails the job that
+        # produced them: the result is already stored and scored.
+        try:
+            await _persist_contacts(job, result)
+        except Exception:
+            log.exception("contact persistence failed for lead %s", job["lead_id"])
+
     if key == "website_discovery":
         # Never fails the (already succeeded) discovery job; a broken
         # follow-up enqueue is logged, not propagated.
@@ -133,6 +142,54 @@ async def _execute_job(job) -> None:
                 "website_discovery follow-up enqueue failed for lead %s",
                 job["lead_id"],
             )
+
+
+async def _persist_contacts(job, result: dict) -> None:
+    """Fold a scraper's contact findings onto the shared company row.
+
+    Contacts live on the company, not the lead: an address found once is known
+    to every organization that ever looks at that company, exactly like a
+    discovered website. Re-running a scraper must not multiply rows, hence the
+    upsert on (company_id, kind, value)."""
+    pool = await get_pool()
+    company_id = await pool.fetchval(
+        "select company_id from leads where id = $1", job["lead_id"]
+    )
+    if company_id is None:
+        return
+
+    rows: list[tuple] = []
+    for email in result.get("emails") or []:
+        rows.append((
+            "email", email["value"], email.get("label"), "website",
+            email.get("page"), email.get("confidence") or "medium",
+        ))
+    for phone in result.get("phones") or []:
+        rows.append((
+            "phone", phone["value"], None, "website",
+            phone.get("page"), phone.get("confidence") or "medium",
+        ))
+    for person in result.get("statutory_bodies") or []:
+        # The official register is the strongest source there is for a name.
+        rows.append((
+            "person", person["name"], person.get("role"), "rpo",
+            "https://rpo.statistics.sk", "high",
+        ))
+
+    for kind, value, role, source_kind, source_url, confidence in rows:
+        await pool.execute(
+            """insert into contacts
+                 (company_id, kind, value, role, source_kind, source_url,
+                  confidence)
+               values ($1, $2, $3, $4, $5, $6, $7)
+               on conflict (company_id, kind, value) do update
+                 set role = coalesce(excluded.role, contacts.role),
+                     confidence = excluded.confidence,
+                     source_url = coalesce(excluded.source_url,
+                                           contacts.source_url),
+                     updated_at = now()""",
+            company_id, kind, value, role, source_kind, source_url, confidence,
+        )
 
 
 async def _after_website_discovery(job, result: dict) -> None:

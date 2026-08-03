@@ -5,7 +5,7 @@ import { signOut } from "@/app/actions";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { HuntForm } from "@/components/HuntForm";
 import { LeadRow, type Lead } from "@/components/LeadRow";
-import type { AwardRow } from "@/lib/findings";
+import type { AwardRow, ContactRow } from "@/lib/findings";
 import {
   ResearchPanel,
   type HuntRow,
@@ -54,7 +54,7 @@ export default async function Home() {
       .from("leads")
       .select(
         `id, status, priority_score, priority_flag, signals, lens_id, hunt_id, created_at, updated_at,
-         companies(name, ico, country, website_url, website_verification),
+         companies(id, name, ico, country, website_url, website_verification),
          scrape_jobs(scraper_key, status, result, finished_at),
          draft_jobs(status, error, created_at),
          drafts(id, draft_text, model, attempt_number, created_at)`,
@@ -114,6 +114,28 @@ export default async function Home() {
     }
   }
 
+  // Contacts hang off the company, so they are fetched for the page's
+  // companies in one go and mapped back, like awards.
+  const companyIds = [
+    ...new Set(
+      (leads ?? [])
+        .map((l) => (l.companies as unknown as { id?: string } | null)?.id)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const { data: contactRows } = companyIds.length
+    ? await supabase
+        .from("contacts")
+        .select("company_id, kind, value, role, source_kind, source_url, confidence")
+        .in("company_id", companyIds)
+    : { data: [] };
+  const contactsByCompany = new Map<string, ContactRow[]>();
+  for (const c of contactRows ?? []) {
+    const list = contactsByCompany.get(c.company_id as string) ?? [];
+    list.push(c as unknown as ContactRow);
+    contactsByCompany.set(c.company_id as string, list);
+  }
+
   const lensById = new Map(
     (lenses ?? []).map((l) => [
       l.id,
@@ -142,6 +164,9 @@ export default async function Home() {
       award: raw.companies?.ico
         ? (awardByIco.get(raw.companies.ico) ?? null)
         : null,
+      contacts: raw.companies?.id
+        ? (contactsByCompany.get(raw.companies.id) ?? [])
+        : [],
     };
     const jobs = lead.scrape_jobs ?? [];
     if (pendingJobs(jobs) > 0) {

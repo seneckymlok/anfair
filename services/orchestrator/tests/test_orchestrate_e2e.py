@@ -115,11 +115,13 @@ async def test_orchestrate_dispatch_and_worker(monkeypatch):
         "financial_growth": 1,
         "ad_pixel_detect": 1,
         "tech_failure_grade": 1,
+        "contact_discovery": 1,
     }
     assert body["jobs_skipped"] == {}
     assert body["stopped_early_insufficient_credits"] is False
-    # parse(1) + registry(1) + financial(3) + pixel(2) + tech(5) = 12
-    assert body["credit_balance"] == start_balance - 12
+    # parse(1) + registry(1) + financial(3) + pixel(2) + tech(5)
+    # + contacts(2) = 14
+    assert body["credit_balance"] == start_balance - 14
 
     # Drive the worker until the queue drains (live scrapes, allow a few polls).
     for _ in range(10):
@@ -166,7 +168,7 @@ async def test_orchestrate_dispatch_and_worker(monkeypatch):
     final_balance = await pool.fetchval(
         "select balance_credits from internal_wallets where org_id = $1", org_id
     )
-    assert final_balance == start_balance - 12 + 3
+    assert final_balance == start_balance - 14 + 3
 
     # Scoring ran automatically when the last job finished. With real data:
     # ad_spend passes (35); financial fails (no growth data); tech_failure

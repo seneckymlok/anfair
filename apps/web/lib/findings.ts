@@ -15,6 +15,7 @@ export type ScrapeJobRow = {
 };
 
 export type CompanyRow = {
+  id: string;
   name: string;
   ico: string;
   country: string;
@@ -37,6 +38,15 @@ export type AwardRow = {
   total?: number;
 };
 
+export type ContactRow = {
+  kind: "email" | "phone" | "person";
+  value: string;
+  role: string | null;
+  source_kind: string;
+  source_url: string | null;
+  confidence: string;
+};
+
 export type Finding = {
   label: string;
   value: string;
@@ -48,6 +58,7 @@ export type Finding = {
 /** Slovak labels for the research progress panel, in pipeline order. */
 export const SCRAPER_LABELS: Record<string, string> = {
   registry_lookup: "Štátny register (RPO)",
+  contact_discovery: "Hľadanie kontaktov",
   financial_growth: "Finančné výkazy (RegisterUZ)",
   website_discovery: "Hľadanie a overenie webu",
   ad_pixel_detect: "Detekcia reklamných meraní",

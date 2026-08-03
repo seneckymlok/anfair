@@ -10,6 +10,7 @@ import {
   STATUS_LABELS,
   type AwardRow,
   type CompanyRow,
+  type ContactRow,
   type Finding,
   type ScrapeJobRow,
 } from "@/lib/findings";
@@ -34,6 +35,7 @@ export type Lead = {
   }[];
   lens: { signal_weights: Record<string, number>; priority_threshold: number } | null;
   award: AwardRow | null;
+  contacts: ContactRow[];
 };
 
 // Ďalší krok v pipeline: pre každý stav ťahy, ako o nich premýšľa obchodník.
@@ -129,6 +131,56 @@ function ScoreBreakdown({ lead }: { lead: Lead }) {
           </span>
         );
       })}
+    </div>
+  );
+}
+
+const CONTACT_ORDER = { person: 0, email: 1, phone: 2 } as const;
+
+/** The recipient. Everything else on this card describes a company; this is
+ * who a letter actually goes to, so it sits directly above the letter. */
+function Contacts({ contacts }: { contacts: ContactRow[] }) {
+  if (contacts.length === 0) {
+    return (
+      <p className="text-[13px] text-faint">
+        Na webe firmy sa nenašla žiadna kontaktná adresa.
+      </p>
+    );
+  }
+  const ordered = [...contacts].sort(
+    (a, b) => CONTACT_ORDER[a.kind] - CONTACT_ORDER[b.kind],
+  );
+  return (
+    <div>
+      <h3 className="mb-3 text-[12px] font-medium uppercase tracking-wide text-faint">
+        Kontakt
+      </h3>
+      <ul className="space-y-1.5">
+        {ordered.map((c) => (
+          <li key={`${c.kind}-${c.value}`} className="flex items-baseline gap-3 text-[13px]">
+            <span className="w-24 shrink-0 text-faint">
+              {c.kind === "person" ? "Štatutár" : c.kind === "email" ? "E-mail" : "Telefón"}
+            </span>
+            {c.kind === "email" ? (
+              <a href={`mailto:${c.value}`} className="t text-ink hover:text-lime-strong">
+                {c.value}
+              </a>
+            ) : c.kind === "phone" ? (
+              <a href={`tel:${c.value}`} className="t text-ink hover:text-lime-strong">
+                {c.value}
+              </a>
+            ) : (
+              <span className="text-ink">{c.value}</span>
+            )}
+            {c.role && <span className="text-[12px] text-faint">{c.role}</span>}
+            {/* Where it came from, because a name from the register and an
+                address off a footer are not equally certain. */}
+            <span className="ml-auto shrink-0 text-[11.5px] text-faint">
+              {c.source_kind === "rpo" ? "register" : "web"}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -341,7 +393,8 @@ export function LeadRow({ lead }: { lead: Lead }) {
       {open && (
         <div className="rise space-y-5 border-t border-edge px-5 py-5">
           <ScoreBreakdown lead={lead} />
-          <Dossier lead={lead} />
+          <Contacts contacts={lead.contacts ?? []} />
+        <Dossier lead={lead} />
 
           <div>
             <h3 className="mb-3 text-[12px] font-medium uppercase tracking-wide text-faint">

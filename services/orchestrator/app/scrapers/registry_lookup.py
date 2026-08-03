@@ -42,6 +42,31 @@ def _current(entries: list[dict] | None) -> dict | None:
     return entries[-1]
 
 
+def _statutory_bodies(entity: dict) -> list[dict]:
+    """Current statutory representatives as {name, role}.
+
+    RPO also returns each person's home address. That is personal data we have
+    no purpose for, and keeping it because the response happened to include it
+    is exactly the reasoning data protection exists to prevent; only the name
+    and the function are read.
+    """
+    people: list[dict] = []
+    seen: set[str] = set()
+    for entry in entity.get("statutoryBodies") or []:
+        if entry.get("validTo"):
+            continue  # a former director is not a contact
+        name = ((entry.get("personName") or {}).get("formatedName") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        role = (
+            (entry.get("statutoryBodyMember") or {}).get("value")
+            or (entry.get("stakeholderType") or {}).get("value")
+        )
+        people.append({"name": name, "role": role})
+    return people[:8]
+
+
 async def _lookup_sk(client: httpx.AsyncClient, ico: str) -> dict:
     search = await get_with_retry(
         client, f"{RPO_BASE}/search", params={"identifier": ico}
@@ -72,9 +97,12 @@ async def _lookup_sk(client: httpx.AsyncClient, ico: str) -> dict:
     stat_codes = entity.get("statisticalCodes") or {}
     nace_code = (stat_codes.get("mainActivity") or {}).get("code")
 
+    people = _statutory_bodies(entity)
+
     return {
         "legal_form": legal_form,
         "active": bool(active),
+        **({"statutory_bodies": people} if people else {}),
         **({"nace_code": nace_code} if nace_code else {}),
         **(
             {"established_on": entity["establishment"]}

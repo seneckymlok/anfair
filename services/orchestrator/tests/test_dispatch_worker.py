@@ -130,9 +130,11 @@ async def test_dispatch_worker_billing_and_scoring(monkeypatch):
         "financial_growth": 1,
         "ad_pixel_detect": 1,
         "tech_failure_grade": 1,
+        "contact_discovery": 1,
     }
-    # parse(1) + registry(1) + financial(3) + pixel(2) + tech(5) = 12
-    assert body["credit_balance"] == start_balance - 12
+    # parse(1) + registry(1) + financial(3) + pixel(2) + tech(5)
+    # + contacts(2) = 14
+    assert body["credit_balance"] == start_balance - 14
 
     for _ in range(10):
         if await poll_once() == 0:
@@ -163,7 +165,7 @@ async def test_dispatch_worker_billing_and_scoring(monkeypatch):
     # Only the failed job's own credit comes back: 12 spent, 3 refunded.
     assert await pool.fetchval(
         "select balance_credits from internal_wallets where org_id = $1", org_id
-    ) == start_balance - 12 + 3
+    ) == start_balance - 14 + 3
 
     lead = await pool.fetchrow(
         "select priority_score, priority_flag, signals from leads where org_id = $1",
@@ -242,9 +244,9 @@ async def test_schema_invalid_scraper_output_fails_and_refunds(monkeypatch):
     balance = await pool.fetchval(
         "select balance_credits from internal_wallets where org_id = $1", org_id
     )
-    # 12 spent; the failed pixel job (2) and the stubbed financial failure (3)
-    # both refund.
-    assert balance == 100 - 12 + 2 + 3
+    # 14 spent; the failed pixel job (2) and the stubbed financial failure
+    # (3) both refund.
+    assert balance == 100 - 14 + 2 + 3
 
     await pool.execute("delete from companies where ico = $1", TARGET["ico"])
     await close_pool()
