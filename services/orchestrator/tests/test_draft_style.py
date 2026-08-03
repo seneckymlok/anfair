@@ -10,6 +10,7 @@ import pytest
 
 from app.rag import (
     _sk_number,
+    _slovak_typography,
     draft_style_issues,
     sender_prompt_block,
     signature_block,
@@ -245,3 +246,30 @@ def test_number_guard_ignores_prose_numbers():
 def test_number_guard_does_not_split_version_strings():
     """'WordPress 6.7.5' must arrive whole; read as 6.7 it looks unsupported."""
     assert unsupported_numbers("Beží vám WordPress 6.7.5.", NUM_FACTS) == []
+
+
+# ------------------------------------------------------ Slovak typography ----
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        # Both observed on real drafts (Estate Invest, NEOXX).
+        ("rast o 31.5 % za rok", "rast o 31,5 % za rok"),
+        # U+00A0 on purpose: the figure and its unit must stay on one line.
+        ("nárast o 252% na", "nárast o 252\u00a0% na"),
+        # A dotted version string is not a decimal number.
+        ("beží na WordPress 6.7.5", "beží na WordPress 6.7.5"),
+        # Hostnames must survive untouched.
+        ("web estateinvest.sk a", "web estateinvest.sk a"),
+        ("píšte na filip@freestp.sk", "píšte na filip@freestp.sk"),
+        # Space-grouped thousands are already correct.
+        ("tržby 18 430 869 EUR", "tržby 18 430 869 EUR"),
+    ],
+)
+def test_slovak_typography_normalisation(raw, expected):
+    assert _slovak_typography(raw) == expected
+
+
+def test_percent_sign_is_joined_by_a_non_breaking_space():
+    """The number and its unit must not split across lines in the sent mail."""
+    assert _slovak_typography("252%") == "252 %"

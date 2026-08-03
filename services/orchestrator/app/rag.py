@@ -325,6 +325,24 @@ def _strip_dashes(text: str) -> str:
     return _DASH_INLINE.sub(", ", text)
 
 
+# Slovak writes decimals with a comma and puts a space before the percent sign.
+# Models trained mostly on English produce "31.5 %" and "252%", both of which
+# read as foreign to the recipient. Observed on real drafts for NEOXX and
+# Estate Invest, so this is normalization, not prevention.
+#
+# The lookarounds keep two things intact: dotted version strings, because the
+# ".5" of "WordPress 6.7.5" must not become a comma, and hostnames, since the
+# digit must not be part of a longer word.
+_DECIMAL_DOT = re.compile(r"(?<![\w.])(\d+)\.(\d+)(?![\d.])(?![\w])")
+_PERCENT_GAP = re.compile(r"(?<=\d)%")
+
+
+def _slovak_typography(text: str) -> str:
+    text = _DECIMAL_DOT.sub(r"\1,\2", text)
+    # Non-breaking space: the number and its unit must not split across lines.
+    return _PERCENT_GAP.sub(" %", text)
+
+
 # Phrases that read as machine-written or as filler in Slovak cold outreach.
 # Matched case-insensitively on the folded text; each entry is a real pattern
 # seen in generated drafts, not a guess at what a model might write.
@@ -446,7 +464,7 @@ async def step_b_draft(
         user="Write the outreach email now, in Slovak.",
         max_tokens=1024,
     )
-    draft = _strip_dashes(draft)
+    draft = _slovak_typography(_strip_dashes(draft))
     issues = draft_style_issues(draft)
     if issues:
         # Observed, not enforced: prose style is never worth failing a draft
