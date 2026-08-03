@@ -34,7 +34,10 @@ async def select_candidates(
         f"""select c.country, c.ico, c.name
             from companies c
             where c.country = $2
-              and c.source = 'registeruz_ingest'
+              -- 'ted_award' rows are tender winners: the state just paid them,
+              -- which is a stronger qualification than anything in the
+              -- registry walk. Both feeds are the pool.
+              and c.source in ('registeruz_ingest', 'ted_award')
               and c.name !~* 'v likvid|v konkurz'
               and not (
                 c.website_checked_at is not null and c.website_url is null
@@ -46,6 +49,14 @@ async def select_candidates(
               and not exists (select 1 from do_not_contact d
                               where d.org_id = $1 and d.company_id = c.id)
             order by
+              -- Timing outranks condition. A company that won a public
+              -- contract recently has budget and a deadline now, which is the
+              -- difference between a lead worth having and a lead worth
+              -- writing to today.
+              (select max(a.publication_date) from procurement_awards a
+                 where a.country = c.country and a.winner_ico = c.ico
+                   and a.publication_date >= current_date - 180
+              ) desc nulls last,
               (c.website_url is not null) desc,
               (coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc,
               (c.website_checked_at is null) desc,

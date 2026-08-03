@@ -22,7 +22,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from . import telemetry
+from . import scoring, telemetry
 from .db import get_pool
 from .llm import get_provider, model_name
 
@@ -58,6 +58,13 @@ topic is that nothing was found, write nothing about that topic at all.
 Choose the two or three facts that make the strongest case and build the email on those. This is
 a letter, not a scan report: do not enumerate every field, and do not mention a technology
 version unless it carries the argument.
+
+WHY NOW. If the facts contain public_contract_* fields, that is a public contract this company
+recently won, and it is the reason you are writing today rather than last year. Open with it,
+briefly and without gushing: name the contract subject and, if present, who awarded it. Then
+connect it to what you are offering. Do not state the contract value unless it genuinely carries
+the argument; quoting a company's own money back at them reads as surveillance rather than
+research. Every other fact is a condition that was already true, so it cannot be the "why now".
 
 LANGUAGE AND STYLE, all mandatory:
 - Write the entire email in Slovak. Formal address (vykanie) throughout. No other language.
@@ -226,6 +233,30 @@ async def assemble_facts(lead_id) -> tuple[str, dict, list[str]]:
         if url and "website_url" not in facts:
             facts["website_url"] = url
             source_urls.append(url)
+
+    # Public procurement is a standing feed keyed on IČO, not a per-lead
+    # scrape, so it is read here rather than dispatched. It is the only fact
+    # with a date attached, which is what makes it the "why now" of the letter.
+    award = await pool.fetchrow(
+        """select notice_number, buyer_name, title, amount, currency,
+                  publication_date, source_url
+           from procurement_awards
+           where country = $1 and winner_ico = $2
+             and publication_date >= current_date - $3::int
+           order by publication_date desc
+           limit 1""",
+        company["country"], company["ico"], scoring.AWARD_WINDOW_DAYS,
+    )
+    if award:
+        facts["public_contract_won_on"] = award["publication_date"].isoformat()
+        if award["buyer_name"]:
+            facts["public_contract_buyer"] = award["buyer_name"]
+        if award["title"]:
+            facts["public_contract_subject"] = award["title"]
+        if award["amount"] is not None:
+            facts["public_contract_value"] = float(award["amount"])
+            facts["public_contract_currency"] = award["currency"] or "EUR"
+        source_urls.append(award["source_url"])
 
     facts_id = await pool.fetchval(
         """insert into extraction_facts (lead_id, facts, source_urls)

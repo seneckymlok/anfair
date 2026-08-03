@@ -94,11 +94,25 @@ def _tech_failure_passed(results: dict[str, dict]) -> bool:
     return False
 
 
+def _recent_award_passed(results: dict[str, dict]) -> bool:
+    """A public contract won inside the window. Unlike the other signals this
+    one is about timing rather than condition: it says the company has budget
+    and a deadline right now, which is the difference between a good prospect
+    and a good prospect worth writing to today."""
+    return bool((results.get("_procurement") or {}).get("notice_number"))
+
+
 _SIGNAL_EVALUATORS = {
     "financial_growth": _financial_growth_passed,
     "ad_spend": _ad_spend_passed,
     "tech_failure": _tech_failure_passed,
+    "recent_award": _recent_award_passed,
 }
+
+# How long a won contract stays a reason to write. Six months is well past the
+# 2-to-6 week window where a trigger is hottest, but the money and the project
+# are still live, and a lead that scores on it is ranked, not sent blindly.
+AWARD_WINDOW_DAYS = 180
 
 
 async def score_lead(lead_id) -> dict | None:
@@ -123,6 +137,25 @@ async def score_lead(lead_id) -> dict | None:
     )
     # jsonb arrives as dicts already (db.py registers a json codec).
     results = {r["scraper_key"]: r["result"] for r in rows}
+
+    # Procurement is not a scrape: it is a standing feed keyed on IČO, so it is
+    # read here rather than run per lead. Stored under a reserved key so the
+    # evaluators keep their single-argument shape.
+    award = await pool.fetchrow(
+        """select a.notice_number, a.buyer_name, a.title, a.amount, a.currency,
+                  a.publication_date, a.source_url
+           from leads l
+           join companies c on c.id = l.company_id
+           join procurement_awards a
+             on a.country = c.country and a.winner_ico = c.ico
+           where l.id = $1
+             and a.publication_date >= current_date - $2::int
+           order by a.publication_date desc
+           limit 1""",
+        lead_id, AWARD_WINDOW_DAYS,
+    )
+    if award:
+        results["_procurement"] = dict(award)
 
     weights = lens["signal_weights"]
     signals: dict[str, bool] = {}
