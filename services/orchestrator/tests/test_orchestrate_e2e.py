@@ -234,12 +234,26 @@ async def test_scoring_flags_full_pass_lead():
                values ($1, $2, $3, '{}', 'succeeded', $4, true, now())""",
             org_id, lead_id, key, result,
         )
+    # The fourth signal is a standing feed keyed on IČO rather than a scrape,
+    # so a full pass needs a won contract inside the window as well.
+    await pool.execute(
+        """insert into procurement_awards
+             (notice_number, country, winner_ico, winner_name, buyer_name,
+              title, amount, currency, publication_date, source_url)
+           values ('TEST-0001', 'SK', '99999901', 'Synthetic Full Pass s.r.o.',
+                   'Mesto Test', 'Testovacia zákazka', 100000, 'EUR',
+                   current_date - 10, 'https://example.test/notice')
+           on conflict (notice_number, winner_ico) do nothing"""
+    )
 
     outcome = await score_lead(lead_id)
     assert outcome == {
         "score": 100,
         "flag": "HIGH_PRIORITY_WASTE",
-        "signals": {"financial_growth": True, "ad_spend": True, "tech_failure": True},
+        "signals": {
+            "financial_growth": True, "ad_spend": True,
+            "tech_failure": True, "recent_award": True,
+        },
     }
 
     lead = await pool.fetchrow(
@@ -256,7 +270,20 @@ async def test_scoring_flags_full_pass_lead():
     )
     outcome = await score_lead(lead_id)
     assert outcome["signals"]["financial_growth"] is False
-    assert outcome["score"] == 60
+    # 100 minus financial_growth's 30: the other three signals stand, and
+    # three of four still clears the threshold. Intended: a company with a
+    # fresh public contract, live ad spend and a broken site is worth flagging
+    # whether or not its most recent filing is recent.
+    assert outcome["score"] == 70
+    assert outcome["flag"] == "HIGH_PRIORITY_WASTE"
+
+    # Without the win, the same lead drops below the bar: timing is what
+    # carried it, which is the whole point of scoring the event.
+    await pool.execute(
+        "delete from procurement_awards where notice_number = 'TEST-0001'"
+    )
+    outcome = await score_lead(lead_id)
+    assert outcome["score"] == 45
     assert outcome["flag"] is None
 
     await close_pool()

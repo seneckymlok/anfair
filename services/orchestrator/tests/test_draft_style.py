@@ -273,3 +273,28 @@ def test_slovak_typography_normalisation(raw, expected):
 def test_percent_sign_is_joined_by_a_non_breaking_space():
     """The number and its unit must not split across lines in the sent mail."""
     assert _slovak_typography("252%") == "252 %"
+
+
+def test_fallback_leads_with_the_won_contract():
+    """The award is the only dated fact, so it opens the fallback the same way
+    it opens a generated letter."""
+    text = template_only_fallback({
+        "company_name": "COLAS Slovakia, a.s.",
+        "public_contract_subject": "Rekonštrukcia miestnych komunikácií",
+        "public_contract_buyer": "Mesto Trenčín",
+        "mobile_lighthouse_score": 34,
+    })
+    first_bullet = next(l for l in text.splitlines() if l.startswith("- "))
+    assert "Získali ste zákazku" in first_bullet
+    assert "Mesto Trenčín" in first_bullet
+    assert draft_style_issues(text) == []
+
+
+def test_fallback_never_promises_a_list_it_cannot_deliver():
+    """Observed live on a tender winner with no website scan: the letter
+    announced "niekoľko konkrétnych vecí" and then listed none."""
+    text = template_only_fallback({"company_name": "Tichá s.r.o."})
+    assert "konkrétnych vecí" not in text
+    assert "- " not in text
+    assert "kto u vás rieši" in text
+    assert draft_style_issues(text) == []

@@ -657,11 +657,14 @@ def template_only_fallback(facts: dict) -> str:
     Ships only what Step A verified; reads flat but can never hallucinate.
     Slovak, formal, no dashes of any kind in running text."""
     name = facts.get("company_name", "vašu spoločnosť")
-    lines = [
-        "Dobrý deň,",
-        "",
-        f"pozreli sme si {name} a všimli sme si niekoľko konkrétnych vecí:",
-    ]
+    findings: list[str] = []
+    if facts.get("public_contract_subject"):
+        # The only dated fact, so it opens the list the way it opens a
+        # generated letter: this is why we are writing today.
+        line = f"- Získali ste zákazku: {facts['public_contract_subject']}"
+        if facts.get("public_contract_buyer"):
+            line += f" (obstarávateľ {facts['public_contract_buyer']})"
+        findings.append(line + ".")
     if facts.get("revenue_growth_pct") is not None:
         line = f"- Tržby medziročne vzrástli o {_sk_number(facts['revenue_growth_pct'])} %"
         if (
@@ -673,26 +676,45 @@ def template_only_fallback(facts: dict) -> str:
                 f"{_sk_number(facts['revenue_current_year'])} "
                 f"{facts.get('revenue_currency', 'EUR')})"
             )
-        lines.append(line + ".")
+        findings.append(line + ".")
     if facts.get("ad_platforms_detected"):
         platforms = ", ".join(
             {"google_ads": "Google Ads", "meta": "Meta"}.get(p, p)
             for p in facts["ad_platforms_detected"]
         )
-        lines.append(f"- Na vašom webe beží aktívne meranie reklamy: {platforms}.")
+        findings.append(f"- Na vašom webe beží aktívne meranie reklamy: {platforms}.")
     if facts.get("mobile_lighthouse_score") is not None:
-        lines.append(
+        findings.append(
             f"- Rýchlosť vášho webu na mobile má skóre {facts['mobile_lighthouse_score']}/100."
         )
     if facts.get("https_enabled") is False:
-        lines.append("- Váš web nemá platné HTTPS zabezpečenie.")
+        findings.append("- Váš web nemá platné HTTPS zabezpečenie.")
     if facts.get("footer_copyright_year") is not None:
-        lines.append(
+        findings.append(
             f"- V pätičke webu je stále uvedený rok {facts['footer_copyright_year']}."
         )
+    # Never promise a list and then deliver nothing. Observed live on a tender
+    # winner with no website scan: the letter announced "niekoľko konkrétnych
+    # vecí" and listed none, which is worse than a plain note.
+    if findings:
+        lines = [
+            "Dobrý deň,",
+            "",
+            f"pozreli sme si {name} a všimli sme si niekoľko konkrétnych vecí:",
+            *findings,
+        ]
+        closing = "Ak vám niektorý z týchto bodov stojí za krátky hovor, radi prejdeme detaily."
+    else:
+        lines = [
+            "Dobrý deň,",
+            "",
+            f"pozreli sme si {name} a radi by sme sa spýtali, kto u vás rieši "
+            "webovú stránku a jej výkon.",
+        ]
+        closing = "Ak to stojí za krátky hovor, ozvite sa mi prosím."
     lines += [
         "",
-        "Ak vám niektorý z týchto bodov stojí za krátky hovor, radi prejdeme detaily.",
+        closing,
         "",
         "S pozdravom",
     ]
