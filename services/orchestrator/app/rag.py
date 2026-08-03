@@ -74,8 +74,12 @@ LANGUAGE AND STYLE, all mandatory:
   details under the sign-off: the signature is attached afterwards from verified settings,
   and anything you invent there would be wrong.
 
-FACTS:
+Everything you may treat as true about the recipient is inside the tags below, and nothing
+outside them is knowledge about this company. Facts stop where the closing tag is.
+
+<source_data>
 {facts_json}
+</source_data>
 
 {sender_block}
 
@@ -460,10 +464,11 @@ async def step_c_validate(facts: dict, draft_text: str) -> tuple[bool, list[str]
         role="fast",
         system=STEP_C_SYSTEM,
         user=(
-            "VERIFIED FACTS:\n"
+            "<source_data>\n"
             + json.dumps(facts, ensure_ascii=False, indent=2)
-            + "\n\nDRAFTED EMAIL:\n"
+            + "\n</source_data>\n\n<draft_email>\n"
             + draft_text
+            + "\n</draft_email>"
         ),
         schema=_VALIDATION_SCHEMA,
         tool_name="report_validation",
@@ -559,12 +564,14 @@ async def draft_with_validation(lead_id, lens_instructions: str) -> DraftOutcome
             lead_id, facts_id, attempt, draft_text, model_name("draft"),
         )
 
-        try:
-            valid, unsupported = await step_c_validate(facts, body)
-            result = "valid" if valid else "invalid"
-        except Exception:
-            log.exception("step C errored for draft %s", draft_id)
-            valid, unsupported, result = False, [], "error"
+        # A verdict of "invalid" is information; being unable to reach a
+        # verdict is not. Swallowing the difference meant a dropped connection
+        # read as "the draft lies", and two of them demoted a sound lead to
+        # needs_manual_review with a flat template letter. The provider already
+        # retries transport faults and 5xx; if it still cannot answer, the job
+        # fails and refunds rather than shipping a quietly degraded result.
+        valid, unsupported = await step_c_validate(facts, body)
+        result = "valid" if valid else "invalid"
 
         await pool.execute(
             """insert into draft_validations (draft_id, result, unsupported_claims, model)

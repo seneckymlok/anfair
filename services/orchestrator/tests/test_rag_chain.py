@@ -306,3 +306,33 @@ async def test_draft_job_failure_refunds_both_charges(monkeypatch):
     ) == 50
 
     await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_transport_failure_does_not_read_as_a_lying_draft(monkeypatch):
+    """A dropped connection during fact-checking must not be mistaken for a
+    verdict. Before this, two network blips demoted a sound lead to
+    needs_manual_review and shipped the flat template letter."""
+    import httpx
+
+    from app import rag
+
+    pool = await get_pool()
+    _, lead_id = await _make_lead(pool)
+
+    async def fake_draft(facts, lens_instructions, avoid_claims, sender=None):
+        return "Dobrý deň,\n\ntest.\n\nS pozdravom"
+
+    async def dead_network(facts, draft_text):
+        raise httpx.ConnectError("all connection attempts failed")
+
+    monkeypatch.setattr(rag, "step_b_draft", fake_draft)
+    monkeypatch.setattr(rag, "step_c_validate", dead_network)
+
+    with pytest.raises(httpx.ConnectError):
+        await rag.draft_with_validation(lead_id, "inštrukcie")
+
+    # The lead keeps its status: nothing was proven wrong with it.
+    status = await pool.fetchval("select status from leads where id = $1", lead_id)
+    assert status != "needs_manual_review"
+    await close_pool()

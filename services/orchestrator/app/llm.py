@@ -51,6 +51,14 @@ class LLMNotConfigured(Exception):
     """No provider selected or its API key is missing; routes 503 on this."""
 
 
+# Structured calls are classification and verification: the same input must
+# reach the same verdict every time, or a fact-checker becomes a coin flip.
+# (Observed before this was set: one eval run gave two different verdicts on
+# an identical draft across repeats.) Prose generation keeps the provider
+# default, because a forced rewrite has to differ from the attempt it replaces.
+STRUCTURED_TEMPERATURE = 0.0
+
+
 class LLMProvider(Protocol):
     def model_for(self, role: Role) -> str: ...
 
@@ -69,6 +77,7 @@ class LLMProvider(Protocol):
         tool_description: str,
         max_tokens: int,
         strict: bool = False,
+        temperature: float | None = STRUCTURED_TEMPERATURE,
     ) -> dict: ...
 
 
@@ -149,7 +158,7 @@ class AnthropicProvider(_BaseProvider):
 
     async def generate_structured(
         self, *, role, system, user, schema, tool_name, tool_description,
-        max_tokens, strict=False,
+        max_tokens, strict=False, temperature=STRUCTURED_TEMPERATURE,
     ):
         tool = {
             "name": tool_name,
@@ -158,8 +167,13 @@ class AnthropicProvider(_BaseProvider):
         }
         if strict:
             tool["strict"] = True
+        if temperature is not None:
+            kwargs = {"temperature": temperature}
+        else:
+            kwargs = {}
         response = await self._create(
             role=role,
+            **kwargs,
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": user}],
@@ -307,6 +321,7 @@ class GeminiProvider(_BaseProvider):
         """Try each live model for the role in turn; within a model, retry
         transient failures with backoff. `config_for(model)` builds the config
         because it depends on the model (thinking budget)."""
+        import httpx
         from google.genai import errors
 
         candidates = self._candidates(role)
@@ -322,6 +337,27 @@ class GeminiProvider(_BaseProvider):
                         response = await self._client.aio.models.generate_content(
                             model=model, contents=user, config=config
                         )
+                except httpx.TransportError as exc:
+                    # A dropped connection is not a verdict. Without this the
+                    # exception reaches step C, which reads any failure as
+                    # "draft invalid" — so two network blips would demote a
+                    # perfectly good lead to needs_manual_review and ship the
+                    # flat template letter. Retry on the same terms as a 503.
+                    await self._record(
+                        role=role, model=model, started=started, error=exc
+                    )
+                    if attempt == self._MAX_ATTEMPTS:
+                        if last_of_chain:
+                            raise
+                        break
+                    sleep_for = delay + random.uniform(0, delay / 2)
+                    log.warning(
+                        "gemini transport error on %s (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        model, attempt, self._MAX_ATTEMPTS, sleep_for, exc,
+                    )
+                    await asyncio.sleep(sleep_for)
+                    delay *= 2
                 except errors.APIError as exc:
                     await self._record(
                         role=role, model=model, started=started, error=exc
@@ -375,10 +411,11 @@ class GeminiProvider(_BaseProvider):
 
     async def generate_structured(
         self, *, role, system, user, schema, tool_name, tool_description,
-        max_tokens, strict=False,
+        max_tokens, strict=False, temperature=STRUCTURED_TEMPERATURE,
     ):
         # Gemini constrains decoding to the schema directly; the tool name and
         # description exist only for the Anthropic adapter's forced tool call.
+        extra = {} if temperature is None else {"temperature": temperature}
         response = await self._generate(
             role=role,
             user=user,
@@ -388,6 +425,7 @@ class GeminiProvider(_BaseProvider):
                 max_tokens=max_tokens,
                 response_mime_type="application/json",
                 response_json_schema=schema,
+                **extra,
             ),
         )
         return json.loads(response.text)
