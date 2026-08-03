@@ -18,6 +18,38 @@ from .scrapers import SCRAPERS, URL_SCRAPERS
 log = logging.getLogger("anfair.dispatch")
 
 
+async def count_matching(
+    db, org_id, region: str, nace_prefixes: list[str]
+) -> int:
+    """How many untouched companies match at all, ignoring the requested
+    count.
+
+    Selection alone cannot tell "here are your five" from "these five are
+    everything I have", and the difference matters: a hunt for realitné
+    agentúry once returned three property landlords because the pool held
+    exactly three companies in the whole sector and the query dutifully
+    handed over all of them. Knowing the size of the haystack is what lets
+    the answer say so."""
+    nace_clause = ""
+    params: list = [org_id, region]
+    if nace_prefixes:
+        params.append([f"{p.rstrip('%')}%" for p in nace_prefixes])
+        nace_clause = f"and c.nace_code like any(${len(params)})"
+    return await db.fetchval(
+        f"""select count(*)
+            from companies c
+            where c.country = $2
+              and c.source in ('registeruz_ingest', 'ted_award')
+              and c.name !~* 'v likvid|v konkurz'
+              {nace_clause}
+              and not exists (select 1 from leads l
+                              where l.org_id = $1 and l.company_id = c.id)
+              and not exists (select 1 from do_not_contact d
+                              where d.org_id = $1 and d.company_id = c.id)""",
+        *params,
+    )
+
+
 async def select_candidates(
     db, org_id, region: str, nace_prefixes: list[str], count: int
 ) -> list[dict]:

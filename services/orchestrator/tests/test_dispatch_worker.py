@@ -322,3 +322,40 @@ async def test_stale_running_jobs_are_requeued():
     await pool.execute("delete from leads where id = $1", lead_id)
     await pool.execute("delete from companies where ico = $1", TARGET["ico"])
     await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_pool_size_is_reported_so_thin_results_can_say_so():
+    """A hunt for realitné agentúry once returned three property landlords,
+    because the pool held exactly three companies in the whole sector and the
+    query dutifully handed over all of them. "Here are your three" and "these
+    three are everything I have" look identical in a list, so the count of
+    what actually matched travels with the answer."""
+    from app.dispatch import count_matching
+
+    pool = await get_pool()
+    org_id = await pool.fetchval(
+        """select om.org_id from organization_members om
+           join auth.users u on u.id = om.user_id where u.email = $1""",
+        EMAIL,
+    )
+    await _reset_org(pool, org_id)
+
+    # NACE 98 (self-subsistence households) is absent from the real pool, so
+    # the fixtures below are the entire haystack for this query.
+    for ico, name in [("98000001", "Alfa s.r.o."), ("98000002", "Beta s.r.o.")]:
+        await pool.execute(
+            """insert into companies (country, ico, name, nace_code, source)
+               values ('SK', $1, $2, '9810', 'registeruz_ingest')
+               on conflict (country, ico) do update set nace_code = '9810'""",
+            ico, name,
+        )
+
+    assert await count_matching(pool, org_id, "SK", ["9810"]) == 2
+    # A prefix nothing carries must report an empty haystack, not a guess.
+    assert await count_matching(pool, org_id, "SK", ["9899"]) == 0
+
+    await pool.execute(
+        "delete from companies where ico in ('98000001', '98000002')"
+    )
+    await close_pool()

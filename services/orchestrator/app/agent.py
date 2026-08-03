@@ -39,11 +39,18 @@ class LensRequest(BaseModel):
     nace_prefixes: list[str] = Field(
         default_factory=list,
         description=(
-            "SK NACE code prefixes (2-5 digits) matching the industries the "
-            "prompt names, e.g. e-commerce/e-shops -> ['4791'], software/IT -> "
-            "['62'], logistics -> ['49','52'], real estate -> ['68'], "
-            "restaurants -> ['56'], construction -> ['41','42','43']. Empty "
-            "list means any industry."
+            "SK NACE code prefixes matching the industries the prompt names. "
+            "Use the MOST SPECIFIC code the words justify, because a short "
+            "prefix sweeps in neighbouring trades: '68' covers landlords "
+            "(6820) and property managers (6832) as well as agencies, so a "
+            "prompt about realitná kancelária/agentúra means ['6831'] and "
+            "nothing wider. Examples: e-shop/e-commerce -> ['4791'], "
+            "software/IT -> ['62'], realitná agentúra -> ['6831'], prenájom "
+            "nehnuteľností -> ['6820'], účtovníctvo -> ['6920'], reklamná "
+            "agentúra -> ['7311'], logistika -> ['49','52'], reštaurácie -> "
+            "['56'], stavebníctvo -> ['41','42','43'], autoservis -> ['4520']. "
+            "Broaden to a 2-digit prefix only when the prompt itself is broad "
+            "('firmy v doprave'). Empty list means any industry."
         ),
     )
     target_count: int = Field(

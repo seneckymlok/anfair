@@ -110,6 +110,10 @@ class OrchestrateResponse(BaseModel):
     targets_skipped_dnc: int = 0
     auto_selected: bool = False
     selected_companies: list[str] = []
+    # How many untouched companies matched the criteria at all. When this is
+    # below what was asked for, the answer is "that is everything I have",
+    # not "here is your selection", and the UI says so.
+    pool_matches: int | None = None
     credit_balance: int
 
 
@@ -169,6 +173,7 @@ async def orchestrate(
     pool = await get_pool()
     targets = [t.model_dump() for t in body.targets] if body.targets else []
     auto_selected = False
+    pool_matches: int | None = None
     hunt_id = None
 
     async with pool.acquire() as conn:
@@ -196,6 +201,10 @@ async def orchestrate(
                     },
                 )
             auto_selected = True
+            pool_matches = await dispatch.count_matching(
+                conn, identity.org_id, lens_request.region,
+                lens_request.nace_prefixes,
+            )
             # The hunt contract: requested_count qualified leads. The worker
             # refills from the pool every time research settles short of it.
             hunt_id = await conn.fetchval(
@@ -235,6 +244,7 @@ async def orchestrate(
         selected_companies=(
             [t.get("name") or t["ico"] for t in targets] if auto_selected else []
         ),
+        pool_matches=pool_matches,
         credit_balance=balance,
     )
 

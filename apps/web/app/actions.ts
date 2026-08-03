@@ -111,9 +111,22 @@ export async function runHunt(
 
   revalidatePath("/app");
   const n = body.leads_created as number;
+  const asked = (body.requested_count as number | null) ?? n;
+  const pool = body.pool_matches as number | null;
+  const noun = (k: number) => (k === 1 ? "firma" : k < 5 ? "firmy" : "firiem");
+
+  // "Here are your five" and "these five are everything I have" look identical
+  // in a list, and the difference is the whole answer. A hunt for realitné
+  // agentúry once returned three property landlords because the pool held
+  // exactly three companies in that sector; saying so is the honest version.
+  const thin =
+    pool !== null && pool <= asked
+      ? ` Toto je všetko, čo fond pre toto zadanie má (${pool} ${noun(pool)}). Skúste širšie zadanie alebo počkajte, kým databáza narastie.`
+      : "";
+
   return {
     ok: true,
-    message: `Prieskum beží: ${n} ${n === 1 ? "firma" : n < 5 ? "firmy" : "firiem"} v hĺbkovej kontrole. Výsledky sa objavia postupne nižšie. Zostatok: ${body.credit_balance} kr.`,
+    message: `Prieskum beží: ${n} ${noun(n)} v hĺbkovej kontrole. Výsledky sa objavia postupne nižšie.${thin} Zostatok: ${body.credit_balance} kr.`,
     detail: body,
   };
 }
