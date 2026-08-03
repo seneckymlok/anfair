@@ -1,7 +1,11 @@
+# Pinned to what the venv actually runs, not to what was written down:
+# google-genai requires pydantic>=2.12.5, so the old 2.10.4 pin made a
+# clean install impossible while local development carried on regardless.
+# A container build is the first place that lie gets caught.
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 asyncpg==0.30.0
-pydantic==2.10.4
+pydantic==2.13.4
 pydantic-settings==2.7.1
 httpx==0.28.1
 anthropic==0.77.0

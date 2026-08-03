@@ -1,0 +1,49 @@
+# Anfair orchestrator on Fly.
+#
+# Two process groups from one image. `web` serves the API and runs the job
+# worker in-process; `scheduler` runs the clock. They are separate machines so
+# a slow scrape cannot delay a scheduled sweep, and so the scheduler keeps
+# running through an API restart.
+#
+# Deploy:  fly deploy
+# Logs:    fly logs -a anfair-orchestrator
+
+app = "anfair-orchestrator"
+# Frankfurt: the orchestrator is chatty with Postgres, so it belongs in the
+# same region as the Supabase project (choose Frankfurt there too).
+primary_region = "fra"
+
+[build]
+
+[processes]
+  web = "uvicorn app.main:app --host 0.0.0.0 --port 8080"
+  scheduler = "python -m app.scheduler"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  processes = ["web"]
+  # The worker polls the queue in this process, so stopping it when no HTTP
+  # request arrives would also stop research that is already paid for.
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.checks]
+    [[http_service.checks.http]]
+      path = "/health"
+      interval = "30s"
+      timeout = "5s"
+      grace_period = "15s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+  processes = ["web"]
+
+[[vm]]
+  # The scheduler is idle most of the minute; it only needs enough room for a
+  # TED ingest, which streams rather than buffering.
+  size = "shared-cpu-1x"
+  memory = "512mb"
+  processes = ["scheduler"]
