@@ -9,9 +9,10 @@
 # Logs:    fly logs -a anfair-orchestrator
 
 app = "anfair-orchestrator"
-# Frankfurt: the orchestrator is chatty with Postgres, so it belongs in the
-# same region as the Supabase project (choose Frankfurt there too).
-primary_region = "fra"
+# London, because the Supabase project landed in AWS eu-west-1 (Ireland) and
+# the worker polls Postgres every two seconds. Same-continent is not enough
+# when a scrape does dozens of round trips; nearest is what counts.
+primary_region = "lhr"
 
 [build]
 
@@ -29,12 +30,12 @@ primary_region = "fra"
   auto_start_machines = true
   min_machines_running = 1
 
-  [http_service.checks]
-    [[http_service.checks.http]]
-      path = "/health"
-      interval = "30s"
-      timeout = "5s"
-      grace_period = "15s"
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
 
 [[vm]]
   size = "shared-cpu-1x"
