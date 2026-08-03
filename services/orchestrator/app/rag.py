@@ -456,6 +456,115 @@ async def step_b_draft(
     return draft
 
 
+# -------------------------------------------------- Step C, number guard ----
+
+# Claim-shaped numbers only. A bare small integer is usually prose ("dve veci",
+# "10 minút"), while money, percentages, years and measurement readings are the
+# numbers a recipient would check. Those are also the ones that did real damage
+# in live drafts: 300 percent where the filing said 252, a Lighthouse score of
+# 41 where the measurement said 45.
+# Trailing groups are captured too, so "WordPress 6.7.5" arrives whole and
+# is then rejected as unparseable rather than read as the number 6.7.
+_NUMBER_IN_TEXT = re.compile(
+    r"(?<![\w,.])(\d[\d\s\u00a0]*(?:[.,]\d+)*)(?![\w])"
+)
+# Words that make even a two-digit number a measurement claim.
+_MEASUREMENT_CUE = re.compile(
+    r"(skóre|bodov|hodnot|rýchlos|percent|%|eur|€|tržb|obrat|výnos|rok[u]?\b)",
+    re.IGNORECASE,
+)
+# Reference points that belong to the sentence, not to the company: the 100 of
+# a percentage or a Lighthouse scale, and the length of a proposed call.
+_SAFE_CONSTANTS = {100.0, 5.0, 10.0, 15.0, 20.0, 30.0, 60.0}
+_CONTEXT_CHARS = 28
+
+
+def _normalize_number(raw: str) -> float | None:
+    """'18 430 869' -> 18430869.0, '21,9' -> 21.9. Slovak writes thousands
+    with spaces (often non-breaking) and decimals with a comma."""
+    cleaned = raw.replace(" ", "").replace(" ", "").replace(",", ".")
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _supported_values(facts: dict) -> set[float]:
+    """Every number a draft may legitimately state: the facts themselves, the
+    arithmetic the prompt explicitly permits, and the rounded forms a writer
+    would naturally use."""
+    values: set[float] = set()
+
+    def add(value) -> None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return
+        number = float(value)
+        values.add(number)
+        values.add(round(number))
+        values.add(round(number, 1))
+        # "18,4 milióna" for 18 430 869: writers scale large numbers down.
+        if abs(number) >= 1000:
+            for scale in (1000.0, 1_000_000.0):
+                values.add(round(number / scale, 1))
+                values.add(round(number / scale))
+
+    def absorb(value) -> None:
+        add(value)
+        if isinstance(value, str):
+            # Numbers embedded in strings are still facts: the period
+            # "2025-01..2025-12", an AW- conversion id, the 6.7.5 of a
+            # detected WordPress version.
+            for match in re.findall(r"\d+(?:[.,]\d+)?", value):
+                add(_normalize_number(match))
+        elif isinstance(value, list):
+            for item in value:
+                absorb(item)
+
+    for value in facts.values():
+        absorb(value)
+
+    previous = facts.get("revenue_previous_year")
+    current = facts.get("revenue_current_year")
+    if isinstance(previous, (int, float)) and isinstance(current, (int, float)):
+        add(current - previous)
+        if previous:
+            add((current - previous) / previous * 100)
+            add(current / previous)
+    return values
+
+
+def unsupported_numbers(draft: str, facts: dict) -> list[str]:
+    """Deterministic third layer, run before the model-based fact-checker.
+
+    The model catches these today, but "catches" is a measurement and this is
+    a guarantee: a number that appears nowhere in the facts and follows from
+    no permitted arithmetic cannot reach the recipient, whatever the model
+    happens to think that minute. Cheap, offline, and the failure mode it
+    covers (a wrong figure a prospect can check) is the most damaging one.
+    """
+    supported = _supported_values(facts)
+    offending: list[str] = []
+    for match in _NUMBER_IN_TEXT.finditer(draft):
+        raw = match.group(1).strip()
+        value = _normalize_number(raw)
+        if value is None or value in supported:
+            continue
+
+        start, end = match.span(1)
+        context = draft[max(0, start - _CONTEXT_CHARS):end + _CONTEXT_CHARS]
+        claim_shaped = (
+            abs(value) >= 1000
+            or _MEASUREMENT_CUE.search(context) is not None
+        )
+        if not claim_shaped or value in _SAFE_CONSTANTS:
+            continue
+        # Tolerate rounding a writer could defend: 21,9 -> 22.
+        if any(abs(value - ok) <= 0.5 for ok in supported):
+            continue
+        offending.append(raw)
+    return offending
+
+
 # ---------------------------------------------------------------- Step C ----
 
 async def step_c_validate(facts: dict, draft_text: str) -> tuple[bool, list[str]]:
@@ -564,19 +673,34 @@ async def draft_with_validation(lead_id, lens_instructions: str) -> DraftOutcome
             lead_id, facts_id, attempt, draft_text, model_name("draft"),
         )
 
-        # A verdict of "invalid" is information; being unable to reach a
-        # verdict is not. Swallowing the difference meant a dropped connection
-        # read as "the draft lies", and two of them demoted a sound lead to
-        # needs_manual_review with a flat template letter. The provider already
-        # retries transport faults and 5xx; if it still cannot answer, the job
-        # fails and refunds rather than shipping a quietly degraded result.
-        valid, unsupported = await step_c_validate(facts, body)
-        result = "valid" if valid else "invalid"
+        # The deterministic guard runs first: it is free, it cannot flake, and
+        # a figure the recipient could check against their own filing is the
+        # most damaging thing this system could get wrong. When it objects
+        # there is nothing to ask a model about, so the LLM call is skipped.
+        stray = unsupported_numbers(body, facts)
+        if stray:
+            valid = False
+            unsupported = [
+                f"číslo {number} nie je v overených faktoch" for number in stray
+            ]
+            checker = "number_guard"
+            result = "invalid"
+        else:
+            # A verdict of "invalid" is information; being unable to reach a
+            # verdict is not. Swallowing the difference meant a dropped
+            # connection read as "the draft lies", and two of them demoted a
+            # sound lead to needs_manual_review with a flat template letter.
+            # The provider already retries transport faults and 5xx; if it
+            # still cannot answer, the job fails and refunds rather than
+            # shipping a quietly degraded result.
+            valid, unsupported = await step_c_validate(facts, body)
+            checker = model_name("fast")
+            result = "valid" if valid else "invalid"
 
         await pool.execute(
             """insert into draft_validations (draft_id, result, unsupported_claims, model)
                values ($1, $2, $3, $4)""",
-            draft_id, result, unsupported, model_name("fast"),
+            draft_id, result, unsupported, checker,
         )
 
         if valid:

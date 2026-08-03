@@ -14,6 +14,7 @@ from app.rag import (
     sender_prompt_block,
     signature_block,
     template_only_fallback,
+    unsupported_numbers,
     with_signature,
 )
 
@@ -192,3 +193,55 @@ def test_reported_non_finding_is_caught():
     assert any(
         "non-finding" in issue for issue in draft_style_issues(text)
     )
+
+
+# --------------------------------------------------- deterministic numbers ----
+
+NUM_FACTS = {
+    "company_name": "NEOXX a. s.",
+    "revenue_previous_year": 5236183.0,
+    "revenue_current_year": 18430869.0,
+    "revenue_growth_pct": 252.0,
+    "revenue_currency": "EUR",
+    "mobile_lighthouse_score": 45,
+    "tech_stack": ["WordPress 6.7.5"],
+}
+
+
+def test_number_guard_accepts_facts_and_permitted_arithmetic():
+    ok = """Dobrý deň,
+
+tržby vám vzrástli z 5 236 183 EUR na 18 430 869 EUR, teda o 252 percent.
+Web na WordPress 6.7.5 má na mobile skóre 45 zo 100.
+
+S pozdravom"""
+    assert unsupported_numbers(ok, NUM_FACTS) == []
+
+
+def test_number_guard_catches_a_figure_the_recipient_could_check():
+    """The exact failure class this layer exists for: a number that reads as
+    authoritative and is wrong."""
+    assert unsupported_numbers(
+        "Tržby vám vzrástli o 300 percent.", NUM_FACTS
+    ) == ["300"]
+    assert unsupported_numbers(
+        "Vaše tržby dosiahli 21 400 000 EUR.", NUM_FACTS
+    ) == ["21 400 000"]
+
+
+def test_number_guard_tolerates_rounding_and_scaling_a_writer_would_use():
+    assert unsupported_numbers("Tržby 18,4 milióna EUR.", NUM_FACTS) == []
+    assert unsupported_numbers("Rast o 252 %.", NUM_FACTS) == []
+
+
+def test_number_guard_ignores_prose_numbers():
+    """A proposed call length is the sender's own offer, not a claim about the
+    recipient, and must not trip the guard."""
+    assert unsupported_numbers(
+        "Máte 15 minút na krátky hovor budúci týždeň?", NUM_FACTS
+    ) == []
+
+
+def test_number_guard_does_not_split_version_strings():
+    """'WordPress 6.7.5' must arrive whole; read as 6.7 it looks unsupported."""
+    assert unsupported_numbers("Beží vám WordPress 6.7.5.", NUM_FACTS) == []
