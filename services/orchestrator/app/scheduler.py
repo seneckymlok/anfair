@@ -1,0 +1,143 @@
+"""The clock. Runs the standing work nobody is present to trigger.
+
+Three jobs, each with its own cadence: pull the day's contract awards, widen
+the company pool a little, and sweep every active watch for companies that
+just became worth writing to.
+
+Two properties matter more than the loop itself.
+
+Schedule state lives in Postgres, not in memory, so a process that restarts
+twenty times does not pull TED twenty times. `last_run_at` is what makes a job
+due, and it is written whether the run succeeded or failed: a source that is
+down should be retried on the next tick, not hammered in a tight loop.
+
+Every run takes a session-level advisory lock on its key, so two schedulers
+(a deploy overlapping its predecessor, a laptop still running alongside the
+server) cannot execute the same job at the same time. The loser skips rather
+than waits, because the work is already being done.
+
+Run:  ./.venv/bin/python -m app.scheduler      (standalone)
+      ANFAIR_RUN_SCHEDULER=1 with the API      (in-process, local development)
+"""
+
+import asyncio
+import logging
+import time
+
+from . import procurement, sourcing, watches
+from .db import close_pool, get_pool
+
+log = logging.getLogger("anfair.scheduler")
+
+TICK_SECONDS = 60
+# How many registry units one growth pass walks. Small on purpose: the pool
+# should widen continuously rather than in bursts that hammer the source.
+POOL_GROWTH_UNITS = 500
+# The award feed only needs the days since the last successful pull, but a
+# wider window is nearly free and heals a few missed days after downtime.
+TED_WINDOW_DAYS = 7
+
+
+async def _ted_ingest() -> dict:
+    """Pull the awards, then give the new winners an industry.
+
+    The two belong in one job: without the second step a watch filtered by
+    industry matches nothing, because TED names the winner but never its
+    trade."""
+    ingested = await procurement.ingest(days_back=TED_WINDOW_DAYS)
+    enriched = await procurement.enrich_missing_nace()
+    return {**ingested, "nace_filled": enriched["filled"]}
+
+
+async def _pool_growth() -> dict:
+    return await sourcing.ingest(unit_count=POOL_GROWTH_UNITS)
+
+
+async def _watch_sweep() -> dict:
+    return await watches.sweep()
+
+
+JOBS = {
+    "ted_ingest_sk": _ted_ingest,
+    "pool_growth": _pool_growth,
+    "watch_sweep": _watch_sweep,
+}
+
+
+async def due_jobs() -> list[str]:
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """select key from scheduled_jobs
+           where last_run_at is null
+              or last_run_at < now() - make_interval(secs => interval_seconds)
+           order by last_run_at nulls first"""
+    )
+    return [r["key"] for r in rows if r["key"] in JOBS]
+
+
+async def run_job(key: str) -> dict | None:
+    """Execute one scheduled job under its advisory lock. Returns None when
+    another process holds the lock."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        locked = await conn.fetchval(
+            "select pg_try_advisory_lock(hashtext($1::text))", f"sched:{key}"
+        )
+        if not locked:
+            log.info("scheduled job %s already running elsewhere; skipping", key)
+            return None
+        started = time.monotonic()
+        try:
+            result = await JOBS[key]()
+            status, error = "ok", None
+            log.info("scheduled job %s: %s", key, result)
+        except Exception as exc:
+            result, status = None, "error"
+            error = f"{type(exc).__name__}: {exc}"[:1000]
+            log.exception("scheduled job %s failed", key)
+        finally:
+            # Recorded even on failure: a source that is down must wait for
+            # its next slot rather than be retried every tick.
+            await conn.execute(
+                """update scheduled_jobs
+                   set last_run_at = now(), last_status = $2, last_error = $3,
+                       last_duration_ms = $4, runs = runs + 1, updated_at = now()
+                   where key = $1""",
+                key, status, error,
+                int((time.monotonic() - started) * 1000),
+            )
+            await conn.execute(
+                "select pg_advisory_unlock(hashtext($1::text))", f"sched:{key}"
+            )
+        return result
+
+
+async def tick() -> int:
+    """One pass over the schedule. Returns how many jobs ran."""
+    ran = 0
+    for key in await due_jobs():
+        if await run_job(key) is not None:
+            ran += 1
+    return ran
+
+
+async def run_forever() -> None:
+    log.info("scheduler started (tick every %ds)", TICK_SECONDS)
+    while True:
+        try:
+            await tick()
+        except Exception:
+            log.exception("scheduler tick failed; continuing")
+        await asyncio.sleep(TICK_SECONDS)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+
+    async def main():
+        try:
+            await run_forever()
+        finally:
+            await close_pool()
+
+    asyncio.run(main())

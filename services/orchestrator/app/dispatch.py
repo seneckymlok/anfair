@@ -73,6 +73,7 @@ async def dispatch_targets(
     lens,
     targets: list[dict],
     hunt_id=None,
+    watch_id=None,
 ) -> dict:
     """Create leads + paid jobs for targets (dicts with country/ico/name/url).
     Returns the stats /orchestrate reports. Billing contract unchanged: a job
@@ -123,12 +124,13 @@ async def dispatch_targets(
             targets_skipped_dnc += 1
             continue
         lead_id = await conn.fetchval(
-            """insert into leads (org_id, company_id, lens_id, hunt_id, status)
-               values ($1, $2, $3, $4, 'new')
+            """insert into leads
+                 (org_id, company_id, lens_id, hunt_id, watch_id, status)
+               values ($1, $2, $3, $4, $5, 'new')
                on conflict (org_id, company_id, lens_id) do update
                  set updated_at = now()
                returning id""",
-            org_id, company_id, lens["id"], hunt_id,
+            org_id, company_id, lens["id"], hunt_id, watch_id,
         )
         leads_created += 1
 

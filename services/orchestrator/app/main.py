@@ -28,7 +28,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import credits, dispatch, rag, telemetry, worker
+from . import credits, dispatch, rag, scheduler, telemetry, worker
 from .agent import LensRequest, resolve_lens_request
 from .auth import Identity, get_identity
 from .credits import require_credits
@@ -42,12 +42,18 @@ log = logging.getLogger("anfair.api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await get_pool()
-    worker_task: asyncio.Task | None = None
+    tasks: list[asyncio.Task] = []
     if os.environ.get("ANFAIR_RUN_WORKER", "1") != "0":
-        worker_task = asyncio.create_task(worker.run_forever())
+        tasks.append(asyncio.create_task(worker.run_forever()))
+    # The scheduler is opt-in locally: a developer restarting the API all day
+    # should not be pulling public registries on every reload. In deployment
+    # it runs as its own process (python -m app.scheduler), and its advisory
+    # locks make an accidental overlap harmless either way.
+    if os.environ.get("ANFAIR_RUN_SCHEDULER", "0") != "0":
+        tasks.append(asyncio.create_task(scheduler.run_forever()))
     yield
-    if worker_task is not None:
-        worker_task.cancel()
+    for task in tasks:
+        task.cancel()
     await close_pool()
 
 
@@ -230,6 +236,67 @@ async def orchestrate(
             [t.get("name") or t["ico"] for t in targets] if auto_selected else []
         ),
         credit_balance=balance,
+    )
+
+
+class WatchRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=2000)
+    max_leads_per_day: int = Field(default=5, ge=1, le=25)
+
+
+class WatchResponse(BaseModel):
+    watch_id: str
+    lens_name: str
+    criteria: dict
+    max_leads_per_day: int
+
+
+@app.post("/watches", response_model=WatchResponse, status_code=201)
+async def create_watch(
+    body: WatchRequest,
+    identity: Identity = Depends(require_credits("ai.orchestrator_parse")),
+):
+    """Turn a sentence into a standing instruction.
+
+    Parsing costs the same credit a hunt's does, because it is the same call.
+    Everything after that is spent by the scheduler, one triggered company at a
+    time, under the watch's daily cap."""
+    telemetry.bind(org_id=identity.org_id, purpose="orchestrator_parse")
+    try:
+        lens_request = await resolve_lens_request(body.prompt)
+    except LLMNotConfigured:
+        await credits.refund(identity.org_id, "ai.orchestrator_parse")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "not_configured",
+                "message": "Na orchestrátore nie je nastavený žiadny LLM poskytovateľ.",
+            },
+        )
+    except Exception as exc:
+        await credits.refund(identity.org_id, "ai.orchestrator_parse")
+        log.exception("watch parse failed")
+        raise HTTPException(status_code=502, detail={"error": "agent_failed"}) from exc
+
+    lens = await _match_lens(identity.org_id, lens_request)
+    criteria = {
+        "region": lens_request.region,
+        "nace_prefixes": lens_request.nace_prefixes,
+    }
+    pool = await get_pool()
+    watch_id = await pool.fetchval(
+        """insert into watches
+             (org_id, lens_id, prompt, criteria, max_leads_per_day)
+           values ($1, $2, $3, $4, $5)
+           returning id""",
+        identity.org_id, lens["id"], body.prompt, criteria,
+        body.max_leads_per_day,
+    )
+    return WatchResponse(
+        watch_id=str(watch_id),
+        lens_name=lens["name"],
+        criteria=criteria,
+        max_leads_per_day=body.max_leads_per_day,
     )
 
 

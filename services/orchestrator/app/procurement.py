@@ -268,6 +268,59 @@ async def ingest(days_back: int = 30) -> dict:
     }
 
 
+async def enrich_missing_nace(limit: int = 150) -> dict:
+    """Fill in the industry code for pool companies that arrived without one.
+
+    TED names the winner but not its trade: the notice carries CPV codes,
+    which describe what was bought rather than what the company does. So a
+    company sourced from an award has no NACE, and a watch filtered by
+    industry silently matches none of them, which is precisely the case the
+    feature exists for (measured: 142 companies with a fresh award, one with a
+    NACE code).
+
+    RPO has it, and we already speak to RPO. Bounded per run and politely
+    concurrent, because this is somebody's public service.
+    """
+    from .scrapers.registry_lookup import registry_lookup
+
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """select ico from companies
+           where country = 'SK' and nace_code is null and source = 'ted_award'
+           order by updated_at desc
+           limit $1""",
+        limit,
+    )
+    if not rows:
+        return {"looked_up": 0, "filled": 0}
+
+    gate = asyncio.Semaphore(4)
+
+    async def one(ico: str) -> tuple[str, str | None]:
+        async with gate:
+            try:
+                result = await registry_lookup({"country": "SK", "ico": ico})
+                return ico, result.get("nace_code")
+            except Exception:
+                # A company missing from RPO is not an error worth failing the
+                # ingest over; it simply keeps its unknown industry.
+                return ico, None
+
+    results = await asyncio.gather(*(one(r["ico"]) for r in rows))
+    filled = 0
+    for ico, nace in results:
+        if not nace:
+            continue
+        await pool.execute(
+            "update companies set nace_code = $2, updated_at = now() "
+            "where country = 'SK' and ico = $1",
+            ico, nace,
+        )
+        filled += 1
+    log.info("nace enrichment: %d looked up, %d filled", len(rows), filled)
+    return {"looked_up": len(rows), "filled": filled}
+
+
 async def recent_award(country: str, ico: str, within_days: int) -> dict | None:
     """The company's most recent attributable win inside the window, or None.
     Used both as a scoring signal and as the 'why now' of the letter."""
