@@ -3,9 +3,12 @@
 import { useActionState, useState } from "react";
 import { draftLead, updateLeadStatus, type ActionState } from "@/app/actions";
 import {
+  daysAgoLabel,
   deriveFindings,
+  formatAward,
   SIGNAL_LABELS,
   STATUS_LABELS,
+  type AwardRow,
   type CompanyRow,
   type Finding,
   type ScrapeJobRow,
@@ -30,6 +33,7 @@ export type Lead = {
     created_at: string;
   }[];
   lens: { signal_weights: Record<string, number>; priority_threshold: number } | null;
+  award: AwardRow | null;
 };
 
 // Ďalší krok v pipeline: pre každý stav ťahy, ako o nich premýšľa obchodník.
@@ -133,7 +137,11 @@ function ScoreBreakdown({ lead }: { lead: Lead }) {
  * produktu — nič tu nie je vymyslené a nič vymyslené nikdy nebude. */
 function Dossier({ lead }: { lead: Lead }) {
   if (!lead.companies) return null;
-  const findings = deriveFindings(lead.companies, lead.scrape_jobs ?? []);
+  const findings = deriveFindings(
+    lead.companies,
+    lead.scrape_jobs ?? [],
+    lead.award,
+  );
   if (findings.length === 0) {
     return (
       <p className="text-[13px] text-faint">
@@ -251,6 +259,23 @@ export function LeadRow({ lead }: { lead: Lead }) {
           <p className="truncate text-[15px] font-semibold">
             {lead.companies?.name ?? "…"}
           </p>
+          {/* The reason to write today, visible without opening anything.
+              Every other line on this card was equally true last month. */}
+          {lead.award && (
+            <p className="mt-1 flex items-baseline gap-2 text-[13px]">
+              <span className="shrink-0 rounded-full bg-lime/15 px-2 py-0.5 text-[11px] font-medium text-lime-strong">
+                {daysAgoLabel(lead.award.publication_date)}
+              </span>
+              <span className="truncate text-ink/85">
+                vyhrala {formatAward(lead.award)}
+              </span>
+              {(lead.award.total ?? 1) > 1 && (
+                <span className="shrink-0 text-[12px] text-faint">
+                  +{(lead.award.total ?? 1) - 1} ďalšia
+                </span>
+              )}
+            </p>
+          )}
           <p className="mt-0.5 text-[13px] text-faint">
             IČO {lead.companies?.ico} ·{" "}
             <span className={STATUS_TONE[lead.status] ?? "text-muted"}>

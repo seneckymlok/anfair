@@ -22,6 +22,21 @@ export type CompanyRow = {
   website_verification: string | null;
 };
 
+/** A public contract this company won. The only fact in the system carrying a
+ * date, which is what makes it the "why now" rather than one more attribute. */
+export type AwardRow = {
+  notice_number: string;
+  buyer_name: string | null;
+  title: string | null;
+  amount: number | null;
+  currency: string | null;
+  publication_date: string;
+  source_url: string;
+  /** How many wins this company has inside the window. Shown because "won two
+   * contracts this quarter" is a different prospect from "won one". */
+  total?: number;
+};
+
 export type Finding = {
   label: string;
   value: string;
@@ -39,11 +54,37 @@ export const SCRAPER_LABELS: Record<string, string> = {
   tech_failure_grade: "Technický audit webu",
 };
 
+const EUR = new Intl.NumberFormat("sk-SK", { maximumFractionDigits: 0 });
+
 export const SIGNAL_LABELS: Record<string, string> = {
+  recent_award: "Čerstvá verejná zákazka",
   financial_growth: "Rast tržieb",
   ad_spend: "Aktívne reklamy",
   tech_failure: "Technické nedostatky webu",
 };
+
+/** "pred 3 dňami" reads as urgency; a raw date does not. */
+export function daysAgoLabel(iso: string): string {
+  const days = Math.max(
+    0,
+    Math.floor((Date.now() - +new Date(iso)) / 86_400_000),
+  );
+  if (days === 0) return "dnes";
+  if (days === 1) return "včera";
+  if (days < 5) return `pred ${days} dňami`;
+  if (days < 60) return `pred ${days} dňami`;
+  return `pred ${Math.round(days / 30)} mesiacmi`;
+}
+
+export function formatAward(award: AwardRow): string {
+  const parts: string[] = [];
+  if (award.title) parts.push(award.title);
+  if (award.buyer_name) parts.push(`obstarávateľ ${award.buyer_name}`);
+  if (award.amount != null) {
+    parts.push(`${EUR.format(award.amount)} ${award.currency ?? "EUR"}`);
+  }
+  return parts.join(" · ");
+}
 
 export const STATUS_LABELS: Record<string, string> = {
   new: "nový",
@@ -56,8 +97,6 @@ export const STATUS_LABELS: Record<string, string> = {
   do_not_contact: "nekontaktovať",
   needs_manual_review: "na ručnú kontrolu",
 };
-
-const EUR = new Intl.NumberFormat("sk-SK", { maximumFractionDigits: 0 });
 
 function latestPerScraper(jobs: ScrapeJobRow[]): Map<string, ScrapeJobRow> {
   const map = new Map<string, ScrapeJobRow>();
@@ -74,10 +113,23 @@ function latestPerScraper(jobs: ScrapeJobRow[]): Map<string, ScrapeJobRow> {
 export function deriveFindings(
   company: CompanyRow,
   jobs: ScrapeJobRow[],
+  award?: AwardRow | null,
 ): Finding[] {
   const latest = latestPerScraper(jobs);
   const findings: Finding[] = [];
   const currentYear = new Date().getFullYear();
+
+  // ── Public contract ──
+  // First on purpose: it is the only dated fact, so it is the reason to write
+  // today rather than one more attribute that was already true last month.
+  if (award) {
+    findings.push({
+      label: "Verejná zákazka",
+      value: `${formatAward(award)} · ${daysAgoLabel(award.publication_date)}`,
+      tone: "hit",
+      source: { label: "TED", href: award.source_url },
+    });
+  }
 
   // ── Registry ──
   const reg = latest.get("registry_lookup");
@@ -237,6 +289,8 @@ export function isThin(
   jobs: ScrapeJobRow[],
   score: number,
 ): boolean {
+  // A won contract alone scores, so score > 0 already covers it; the check is
+  // spelled out because "thin" must never hide a company the state just paid.
   if (score > 0 || company.website_url) return false;
   const fin = jobs.find(
     (j) => j.scraper_key === "financial_growth" && j.status === "succeeded",

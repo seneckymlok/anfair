@@ -5,6 +5,7 @@ import { signOut } from "@/app/actions";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { HuntForm } from "@/components/HuntForm";
 import { LeadRow, type Lead } from "@/components/LeadRow";
+import type { AwardRow } from "@/lib/findings";
 import {
   ResearchPanel,
   type HuntRow,
@@ -36,6 +37,7 @@ export default async function Home() {
   const senderMissing = !org?.sender_name;
 
   const recentIso = new Date(Date.now() - 15 * 60_000).toISOString();
+  const AWARD_WINDOW_DAYS = 180;
   const [
     { data: wallet },
     { data: leads },
@@ -76,6 +78,42 @@ export default async function Home() {
   ]);
 
   const balance = wallet?.balance_credits ?? 0;
+  // Awards are keyed on (country, ico) rather than lead_id, so they cannot be
+  // nested in the leads query. One extra round trip for the whole page.
+  const icos = [
+    ...new Set(
+      (leads ?? [])
+        .map((l) => (l.companies as unknown as { ico?: string } | null)?.ico)
+        .filter((ico): ico is string => Boolean(ico)),
+    ),
+  ];
+  const sinceAward = new Date(
+    Date.now() - AWARD_WINDOW_DAYS * 86_400_000,
+  )
+    .toISOString()
+    .slice(0, 10);
+  const { data: awards } = icos.length
+    ? await supabase
+        .from("procurement_awards")
+        .select(
+          "notice_number, winner_ico, buyer_name, title, amount, currency, publication_date, source_url",
+        )
+        .in("winner_ico", icos)
+        .gte("publication_date", sinceAward)
+        .order("publication_date", { ascending: false })
+    : { data: [] };
+  // Newest first above, so the first row per company wins.
+  const awardByIco = new Map<string, AwardRow>();
+  for (const a of awards ?? []) {
+    const ico = a.winner_ico as string;
+    const seen = awardByIco.get(ico);
+    if (seen) {
+      seen.total = (seen.total ?? 1) + 1;
+    } else {
+      awardByIco.set(ico, { ...(a as unknown as AwardRow), total: 1 });
+    }
+  }
+
   const lensById = new Map(
     (lenses ?? []).map((l) => [
       l.id,
@@ -101,6 +139,9 @@ export default async function Home() {
     const lead: Lead = {
       ...raw,
       lens: raw.lens_id ? (lensById.get(raw.lens_id) ?? null) : null,
+      award: raw.companies?.ico
+        ? (awardByIco.get(raw.companies.ico) ?? null)
+        : null,
     };
     const jobs = lead.scrape_jobs ?? [];
     if (pendingJobs(jobs) > 0) {
