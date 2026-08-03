@@ -36,6 +36,8 @@ export type Lead = {
   lens: { signal_weights: Record<string, number>; priority_threshold: number } | null;
   award: AwardRow | null;
   contacts: ContactRow[];
+  /** Set when a watch produced this lead, holding the rule that did. */
+  from_watch: string | null;
 };
 
 // Ďalší krok v pipeline: pre každý stav ťahy, ako o nich premýšľa obchodník.
@@ -326,6 +328,12 @@ export function LeadRow({ lead }: { lead: Lead }) {
                   +{(lead.award.total ?? 1) - 1} ďalšia
                 </span>
               )}
+            </p>
+          )}
+          {lead.from_watch && (
+            <p className="mt-1 truncate text-[12px] text-faint">
+              <span className="text-lime-strong">◈ zo stráže</span>{" "}
+              {lead.from_watch}
             </p>
           )}
           <p className="mt-0.5 text-[13px] text-faint">

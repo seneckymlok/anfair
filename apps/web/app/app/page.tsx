@@ -12,6 +12,7 @@ import {
   type ResearchingLead,
 } from "@/components/ResearchPanel";
 import { Logo, Wordmark } from "@/components/Logo";
+import { WatchPanel, type WatchCard } from "@/components/WatchPanel";
 import { isThin, pendingJobs } from "@/lib/findings";
 
 export const dynamic = "force-dynamic";
@@ -44,6 +45,7 @@ export default async function Home() {
     { data: lenses },
     { data: hunts },
     { data: plans },
+    { data: watchRows },
   ] = await Promise.all([
     supabase
       .from("internal_wallets")
@@ -53,7 +55,7 @@ export default async function Home() {
     supabase
       .from("leads")
       .select(
-        `id, status, priority_score, priority_flag, signals, lens_id, hunt_id, created_at, updated_at,
+        `id, status, priority_score, priority_flag, signals, lens_id, hunt_id, watch_id, created_at, updated_at,
          companies(id, name, ico, country, website_url, website_verification),
          scrape_jobs(scraper_key, status, result, finished_at),
          draft_jobs(status, error, created_at),
@@ -63,7 +65,7 @@ export default async function Home() {
       .order("priority_score", { ascending: false })
       .order("created_at", { ascending: false })
       .limit(50),
-    supabase.from("lenses").select("id, signal_weights, priority_threshold"),
+    supabase.from("lenses").select("id, name, signal_weights, priority_threshold"),
     supabase
       .from("hunts")
       .select("id, requested_count, status, tried_count, updated_at")
@@ -75,6 +77,13 @@ export default async function Home() {
       .from("subscription_plans")
       .select("name, monthly_credits, price_eur_month")
       .order("price_eur_month"),
+    supabase
+      .from("watches")
+      .select(
+        "id, prompt, status, max_leads_per_day, leads_created, last_run_at, created_at, lens_id",
+      )
+      .eq("org_id", membership.org_id)
+      .order("created_at", { ascending: false }),
   ]);
 
   const balance = wallet?.balance_credits ?? 0;
@@ -136,6 +145,12 @@ export default async function Home() {
     contactsByCompany.set(c.company_id as string, list);
   }
 
+  const watchPromptById = new Map(
+    (watchRows ?? []).map((w) => [w.id as string, w.prompt as string]),
+  );
+  const lensNameById = new Map(
+    (lenses ?? []).map((l) => [l.id as string, l.name as string]),
+  );
   const lensById = new Map(
     (lenses ?? []).map((l) => [
       l.id,
@@ -157,6 +172,7 @@ export default async function Home() {
   for (const raw of (leads ?? []) as unknown as (Lead & {
     lens_id: string | null;
     hunt_id: string | null;
+    watch_id: string | null;
   })[]) {
     const lead: Lead = {
       ...raw,
@@ -167,6 +183,8 @@ export default async function Home() {
       contacts: raw.companies?.id
         ? (contactsByCompany.get(raw.companies.id) ?? [])
         : [],
+      // A lead the user never asked for needs to say where it came from.
+      from_watch: raw.watch_id ? (watchPromptById.get(raw.watch_id) ?? "stráž") : null,
     };
     const jobs = lead.scrape_jobs ?? [];
     if (pendingJobs(jobs) > 0) {
@@ -206,6 +224,17 @@ export default async function Home() {
     status: h.status as string,
     tried_count: h.tried_count as number,
     qualified: qualifiedByHunt.get(h.id as string) ?? 0,
+  }));
+
+  const watchCards: WatchCard[] = (watchRows ?? []).map((w) => ({
+    id: w.id as string,
+    prompt: w.prompt as string,
+    status: w.status as string,
+    max_leads_per_day: w.max_leads_per_day as number,
+    leads_created: w.leads_created as number,
+    last_run_at: w.last_run_at as string | null,
+    created_at: w.created_at as string,
+    lens_name: lensNameById.get(w.lens_id as string) ?? null,
   }));
 
   const hasLeads = results.length > 0;
@@ -332,6 +361,8 @@ export default async function Home() {
         )}
 
         {/* ── preskúmané bez zistení ── */}
+        <WatchPanel watches={watchCards} />
+
         {thin.length > 0 && (
           <section className="mt-6 pb-8">
             <details className="group">

@@ -308,3 +308,80 @@ export async function signOut() {
   await supabase.auth.signOut();
   redirect("/login");
 }
+
+// ─────────────────────────────── Stráže ───────────────────────────────
+// A watch is a hunt that outlives the session. Creating one goes through the
+// orchestrator because the sentence still has to be parsed into criteria by
+// the same call a hunt uses; pausing and deleting are plain rows the org owns,
+// so they go straight to Postgres under RLS.
+
+export async function createWatch(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const prompt = String(formData.get("prompt") ?? "").trim();
+  const cap = Number(formData.get("max_leads_per_day") ?? 5);
+
+  if (prompt.length < 3)
+    return { ok: false, message: "Napíšte, čo má stráž sledovať." };
+  if (!Number.isFinite(cap) || cap < 1 || cap > 25)
+    return { ok: false, message: "Denný strop musí byť medzi 1 a 25." };
+
+  const { status, body } = await orchestratorFetch("/watches", {
+    method: "POST",
+    body: JSON.stringify({ prompt, max_leads_per_day: cap }),
+  });
+
+  if (status === 402)
+    return { ok: false, message: "Nedostatok kreditov na vytvorenie stráže." };
+  if (status === 503)
+    return { ok: false, message: "Motor zatiaľ nemá nastavený jazykový model." };
+  if (status === 422 && typeof body?.detail?.message === "string")
+    return { ok: false, message: body.detail.message };
+  if (status !== 201)
+    return { ok: false, message: `Stráž sa nepodarilo vytvoriť (${status}).`, detail: body };
+
+  revalidatePath("/app");
+  return {
+    ok: true,
+    message: `Stráž beží. Šošovka „${body.lens_name}", najviac ${body.max_leads_per_day} leadov denne.`,
+  };
+}
+
+export async function setWatchStatus(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const id = String(formData.get("watch_id") ?? "");
+  const to = String(formData.get("to_status") ?? "");
+  if (!["active", "paused"].includes(to))
+    return { ok: false, message: "Neplatný stav stráže." };
+
+  const supabase = await supabaseServer();
+  const { error } = await supabase
+    .from("watches")
+    .update({ status: to, updated_at: new Date().toISOString() })
+    .eq("id", id);
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/app");
+  return {
+    ok: true,
+    message: to === "paused" ? "Stráž pozastavená." : "Stráž beží.",
+  };
+}
+
+export async function deleteWatch(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const id = String(formData.get("watch_id") ?? "");
+  const supabase = await supabaseServer();
+  // Leads keep their watch_id as null (on delete set null): deleting the rule
+  // must never delete the work it already produced.
+  const { error } = await supabase.from("watches").delete().eq("id", id);
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/app");
+  return { ok: true, message: "Stráž zmazaná. Leady, ktoré priniesla, zostávajú." };
+}
