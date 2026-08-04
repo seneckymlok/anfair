@@ -49,9 +49,27 @@ _DEAD_MARKERS = ("v likvidácii", "v konkurze")
 
 
 async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
-    resp = await client.get(f"{CRUZ}/{path}", params=params)
-    resp.raise_for_status()
-    return resp.json()
+    """One registry call, retried on transient network failure.
+
+    httpx's transport-level retries cover connection setup only, so a read
+    that dies mid-response still raises. A backfill lost its whole run to a
+    single ReadError that way; at twelve concurrent requests over tens of
+    thousands of calls, one blip is a certainty rather than bad luck."""
+    delay = 1.0
+    for attempt in range(1, 4):
+        try:
+            resp = await client.get(f"{CRUZ}/{path}", params=params)
+            resp.raise_for_status()
+            return resp.json()
+        except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            # A 404 is an answer, not a hiccup: retrying cannot change it.
+            if attempt == 3 or (status is not None and status < 500):
+                raise
+            log.debug("registry %s failed (%s), retry %d", path, exc, attempt)
+            await asyncio.sleep(delay)
+            delay *= 2
+    raise RuntimeError("unreachable")
 
 
 async def ingest(unit_count: int = 200) -> dict:

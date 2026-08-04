@@ -249,6 +249,81 @@ async def orchestrate(
     )
 
 
+class StatsResponse(BaseModel):
+    pool: dict
+    awards: dict
+    contacts: dict
+    scheduler: list[dict]
+    org: dict
+
+
+@app.get("/stats", response_model=StatsResponse)
+async def stats(identity: Identity = Depends(get_identity)):
+    """What the system knows and whether the clock is still ticking.
+
+    Pool figures are global because the company pool is shared; everything
+    under `org` is scoped to the caller. Scheduler state comes through here
+    rather than straight from the browser because scheduled_jobs is closed to
+    every non-service role, and it should stay that way."""
+    pool = await get_pool()
+
+    companies = await pool.fetchrow(
+        """select count(*) total,
+                  count(*) filter (where website_url is not null) with_website,
+                  count(*) filter (where nace_code is not null) with_nace,
+                  count(*) filter (where source = 'ted_award') from_awards,
+                  count(*) filter (where (raw->>'statement_count')::int >= 2)
+                    with_statements,
+                  count(*) filter (where updated_at >= now() - interval '24 hours')
+                    touched_today
+           from companies"""
+    )
+    awards = await pool.fetchrow(
+        """select count(*) total,
+                  count(*) filter (where publication_date >= current_date - 7) last_week,
+                  count(*) filter (where publication_date >= current_date - 30) last_month,
+                  count(distinct winner_ico) winners,
+                  max(publication_date)::text newest
+           from procurement_awards"""
+    )
+    contacts = await pool.fetchrow(
+        """select count(*) filter (where kind = 'email') emails,
+                  count(*) filter (where kind = 'phone') phones,
+                  count(*) filter (where kind = 'person') people
+           from contacts"""
+    )
+    jobs = await pool.fetch(
+        """select key, interval_seconds, last_status, last_error, runs,
+                  last_duration_ms,
+                  extract(epoch from (now() - last_run_at))::int seconds_ago,
+                  extract(epoch from (
+                    last_run_at + make_interval(secs => interval_seconds) - now()
+                  ))::int seconds_until_due
+           from scheduled_jobs order by key"""
+    )
+    org = await pool.fetchrow(
+        """select
+             (select count(*) from leads where org_id = $1) leads,
+             (select count(*) from leads
+               where org_id = $1 and priority_score > 0) scored_leads,
+             (select count(*) from drafts d join leads l on l.id = d.lead_id
+               where l.org_id = $1) drafts,
+             (select count(*) from watches
+               where org_id = $1 and status = 'active') active_watches,
+             (select balance_credits from internal_wallets where org_id = $1)
+               credits""",
+        identity.org_id,
+    )
+
+    return StatsResponse(
+        pool=dict(companies),
+        awards=dict(awards),
+        contacts=dict(contacts),
+        scheduler=[dict(j) for j in jobs],
+        org=dict(org),
+    )
+
+
 class WatchRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=2000)
     max_leads_per_day: int = Field(default=5, ge=1, le=25)

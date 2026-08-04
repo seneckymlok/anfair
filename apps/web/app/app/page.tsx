@@ -263,6 +263,12 @@ export default async function Home() {
         <div className="flex items-center gap-5 text-sm">
           <span className="hidden text-faint sm:inline">{orgName}</span>
           <Link
+            href="/stav"
+            className="t text-[13px] text-faint hover:text-ink"
+          >
+            Stav
+          </Link>
+          <Link
             href="/nastavenia"
             className="t text-[13px] text-faint hover:text-ink"
           >
