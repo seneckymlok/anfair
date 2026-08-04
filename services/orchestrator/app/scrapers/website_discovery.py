@@ -245,7 +245,15 @@ async def website_discovery(params: dict) -> dict:
         raise ScraperError(f"website_discovery needs name and ico, got {params!r}")
 
     heuristic = candidate_domains(name)
-    proposed = await _propose_domains(name, country, ico)
+    # Bulk enrichment of the shared pool runs with use_llm off. One proposal
+    # per company would spend the free tier's whole daily quota on companies
+    # nobody has asked about yet, and starve the letters people are waiting
+    # for. Heuristics cost nothing but a DNS lookup that mostly fails fast.
+    proposed = (
+        await _propose_domains(name, country, ico)
+        if params.get("use_llm", True)
+        else []
+    )
     # Proposals first: when present they encode brand knowledge the legal name
     # lacks; heuristics still guarantee coverage. Dedup preserves order.
     merged: list[str] = []

@@ -11,6 +11,7 @@ const JOB_LABELS: Record<string, string> = {
   ted_ingest_sk: "Verejné zákazky (TED)",
   pool_growth: "Rozširovanie fondu firiem",
   watch_sweep: "Obchôdzka stráží",
+  website_prefetch: "Dohľadávanie webov",
 };
 
 const NUM = new Intl.NumberFormat("sk-SK");
@@ -118,7 +119,7 @@ export default async function StatusPage() {
           <Stat
             label="S overeným webom"
             value={pool.with_website ?? 0}
-            hint="web sa hľadá až pri love"
+            hint="dohľadáva sa na pozadí, víťazi tendrov prví"
           />
           <Stat
             label="S odvetvím"
