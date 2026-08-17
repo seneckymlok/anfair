@@ -21,7 +21,7 @@ logic) but shares no runtime, no database, and no live data with it. This reposi
    schema-forced JSON — under two model roles ("draft" writes, "fast" classifies/validates).
    Gemini and Claude are the adapters; whichever API key is set picks the provider
    (`ANFAIR_LLM_PROVIDER` overrides). No LangChain, no framework: the port stays ~200 lines
-   because the product only makes those two shapes of call. Defaults: `gemini-3.5-flash` /
+   because the product only makes those two shapes of call. Defaults: `gemini-3.7-flash` /
    `gemini-3.1-flash-lite` on Gemini, `claude-opus-4-8` / `claude-haiku-4-5` on Claude.
    *(Supersedes the original "Claude only" decision, 2026-08-02: development runs on the Gemini
    free tier until there is budget for API credits; the port is what makes that reversible with

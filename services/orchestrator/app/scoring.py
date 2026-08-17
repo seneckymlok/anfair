@@ -18,6 +18,18 @@ sets priority_flag = 'HIGH_PRIORITY_WASTE' (the Lens's flag), else null.
 
 A signal whose scraper produced no succeeded result simply does not pass —
 missing data never counts as evidence.
+
+Two more evaluators, added for the Real Estate Prospecting lens (0029), which
+has no timing trigger and needs signals that work identically for SK and CZ:
+
+  active_and_incorporated: registry_lookup active + legal form only, no
+      growth requirement. financial_growth is SK-only (registeruz.sk has no
+      CZ equivalent), so it stays a separate, non-scored fact for this lens
+      rather than a signal — weighting it would zero out every CZ lead.
+  no_ad_spend: the inverse of ad_spend, reading the same ad_pixel_detect
+      result rather than a second scraper. Only passes when the scrape
+      actually succeeded and found nothing — a failed/unreachable fetch is
+      no evidence either way, not a pass.
 """
 
 import logging
@@ -94,6 +106,33 @@ def _tech_failure_passed(results: dict[str, dict]) -> bool:
     return False
 
 
+def _active_and_incorporated_passed(results: dict[str, dict]) -> bool:
+    """The 'financially real, operating business' floor, decoupled from
+    revenue growth so it works identically for SK and CZ: financial_growth
+    is SK-only (registeruz.sk has no CZ equivalent), so bundling growth into
+    this check would zero out every CZ lead by construction, not by merit.
+    Reads registry_lookup only, which both RPO and ARES already provide."""
+    registry = results.get("registry_lookup")
+    if not registry:
+        return False
+    return bool(registry.get("active")) and _acceptable_legal_form(
+        str(registry.get("legal_form", ""))
+    )
+
+
+def _no_ad_spend_passed(results: dict[str, dict]) -> bool:
+    """The inverse of ad_spend, reusing ad_pixel_detect's own result rather
+    than a second scraper: the Performance & Growth lens wants ads found,
+    this lens wants ads absent. The one thing that must not change is the
+    'missing data never counts as evidence' rule — a lead whose ad-pixel job
+    never succeeded (site unreachable, fetch failed) has NO evidence either
+    way, and must not be rewarded as if absence of ads were confirmed."""
+    ad_pixel = results.get("ad_pixel_detect")
+    if ad_pixel is None:
+        return False
+    return not ad_pixel.get("ad_platforms_detected")
+
+
 def _recent_award_passed(results: dict[str, dict]) -> bool:
     """A public contract won inside the window. Unlike the other signals this
     one is about timing rather than condition: it says the company has budget
@@ -107,6 +146,8 @@ _SIGNAL_EVALUATORS = {
     "ad_spend": _ad_spend_passed,
     "tech_failure": _tech_failure_passed,
     "recent_award": _recent_award_passed,
+    "active_and_incorporated": _active_and_incorporated_passed,
+    "no_ad_spend": _no_ad_spend_passed,
 }
 
 # How long a won contract stays a reason to write. Six months is well past the

@@ -30,20 +30,29 @@ Role = Literal["draft", "fast"]
 
 DEFAULT_MODELS: dict[str, dict[str, str]] = {
     "anthropic": {"draft": "claude-opus-4-8", "fast": "claude-haiku-4-5"},
-    # gemini-2.5-flash-lite 404s for keys created after mid-2026 ("no longer
-    # available to new users"), so the pinned pair avoids it. gemini-3.5-flash
-    # is deliberately NOT the default draft model: its free tier allows only
-    # 20 requests per DAY, which one afternoon of testing exhausts.
-    "gemini": {"draft": "gemini-2.5-flash", "fast": "gemini-3.1-flash-lite"},
+    # gemini-2.5-flash and gemini-2.5-flash-lite both 404 on keys/projects
+    # created from mid-2026 on ("no longer available to new users") — verified
+    # live 2026-08-17 against a fresh key, where the API's own error message
+    # points at gemini-3.6-flash / gemini-3.5-flash as the replacements. Of
+    # the current generation, only gemini-3.7-flash, gemini-3.5-flash and
+    # gemini-3.1-flash-lite accept thinking_budget=0 (verified live); the
+    # newer gemini-3.6-flash and gemini-3.5-flash-lite 400 on a zero budget
+    # the same way "-pro" models do, and burn their whole output budget on
+    # invisible "thinking" tokens when left at the default, which makes them
+    # unsuitable for these short, bounded, schema-constrained calls today.
+    # gemini-3.1-flash-lite stays the fast-role default: cheap, deterministic
+    # length, and already proven against the eval suite.
+    "gemini": {"draft": "gemini-3.7-flash", "fast": "gemini-3.1-flash-lite"},
 }
 
 # When a model's daily free-tier quota runs out, the work still has to happen.
 # Ordered alternates per role, tried in sequence; quality degrades before the
 # product does. Only models verified to accept our config (thinking_budget=0,
-# schema-constrained decoding) belong here — the *-latest aliases reject it.
+# schema-constrained decoding) belong here — the *-latest aliases reject it,
+# and so (as of 2026-08-17) do gemini-3.6-flash and gemini-3.5-flash-lite.
 GEMINI_FALLBACKS: dict[str, list[str]] = {
-    "draft": ["gemini-3.1-flash-lite"],
-    "fast": ["gemini-2.5-flash"],
+    "draft": ["gemini-3.5-flash", "gemini-3.1-flash-lite"],
+    "fast": ["gemini-3.7-flash"],
 }
 
 
@@ -241,7 +250,11 @@ class GeminiProvider(_BaseProvider):
     # Deliberately below the published free-tier ceilings (15 RPM flash-lite,
     # 10 RPM flash): the quota window is not aligned to ours, so pacing at the
     # exact limit still collides at the boundary.
-    _FREE_TIER_RPM = {"gemini-3.1-flash-lite": 12, "gemini-3.5-flash": 8}
+    _FREE_TIER_RPM = {
+        "gemini-3.1-flash-lite": 12,
+        "gemini-3.5-flash": 8,
+        "gemini-3.7-flash": 8,
+    }
     _DEFAULT_RPM = 8
     name = "gemini"
 
