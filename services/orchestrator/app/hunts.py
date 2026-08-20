@@ -3,11 +3,17 @@ module is the part that keeps the contract.
 
 Called by the worker every time a lead's research fully settles. Under an
 advisory lock (concurrent settles race; exactly one refiller wins, the rest
-skip), it counts qualified leads — score > 0, or a verified website, or filed
-financials — and either declares the hunt fulfilled, refills the next batch
-from the pool, or declares it exhausted when the pool is dry or the safety
-cap (4x requested) is reached. Refill dispatch reuses dispatch.dispatch_targets,
-so billing and job semantics are identical to /orchestrate."""
+skip), it counts leads that actually qualified — priority_flag set, meaning
+the lens's own threshold was met — and either declares the hunt fulfilled,
+refills the next batch from the pool, or declares it exhausted when the pool
+is dry, the wallet is empty, or the safety cap is reached. Refill dispatch
+reuses dispatch.dispatch_targets, so billing and job semantics are identical
+to /orchestrate.
+
+Because the bar is now real, most researched companies will not clear it, and
+the loop is sized for that: it over-fetches each round rather than topping up
+one company at a time, so a hunt for three converges in a round or two
+instead of a dozen sequential waits."""
 
 import logging
 
@@ -16,20 +22,33 @@ from .db import get_pool
 
 log = logging.getLogger("anfair.hunts")
 
-REFILL_CAP_MULTIPLIER = 4
+# How many companies a hunt may research per lead it was asked for before it
+# gives up. Raised from 4 with the qualification bar: at the old bar every
+# company counted, so 4 was never reached; at a real bar a hunt has to be
+# allowed to look past the first handful. Bounded spend is still guaranteed by
+# the credit check in dispatch, which freezes the hunt when the wallet runs out.
+REFILL_CAP_MULTIPLIER = 8
 
+# How many companies to research per lead still needed. At a real bar most
+# candidates do not qualify (measured yield around one in four), so refilling
+# one-for-one would make a hunt for three wait through eight sequential rounds
+# of research to finish. Over-fetching converges in one or two. The cap above
+# still bounds total spend, and the credit check in dispatch stops it sooner.
+REFILL_OVERFETCH = 3
+
+# Qualified means what the Lens says it means. priority_flag is set by scoring
+# exactly when priority_score >= the lens threshold, so counting it keeps the
+# hunt's promise ("N qualified leads") and the Lens's definition of a good lead
+# as one sentence rather than two that disagree.
+#
+# The bar this replaced was `score > 0 or has a website or has financials`,
+# which admitted all 224 leads in the live book while 8 cleared the lens — so a
+# hunt for three stopped at the first three companies it touched, whatever they
+# scored. A lead still being researched has no flag yet and correctly does not
+# count toward the goal.
 _QUALIFIED_SQL = """
 select count(*) from leads l
-join companies c on c.id = l.company_id
-where l.hunt_id = $1
-  and (
-    l.priority_score > 0
-    or c.website_url is not null
-    or exists (select 1 from scrape_jobs j
-               where j.lead_id = l.id
-                 and j.scraper_key = 'financial_growth'
-                 and j.status = 'succeeded')
-  )
+where l.hunt_id = $1 and l.priority_flag is not null
 """
 
 
@@ -99,12 +118,21 @@ async def check_and_refill(lead_id) -> None:
                 return
 
             criteria = hunt["criteria"] or {}
-            batch = min(requested - qualified, cap - hunt["tried_count"])
+            batch = min(
+                (requested - qualified) * REFILL_OVERFETCH,
+                cap - hunt["tried_count"],
+            )
+            lens = await conn.fetchrow(
+                """select id, name, scraper_keys, signal_weights
+                   from lenses where id = $1""",
+                hunt["lens_id"],
+            )
             candidates = await dispatch.select_candidates(
                 conn, hunt["org_id"],
                 criteria.get("region", "SK"),
                 criteria.get("nace_prefixes") or [],
                 batch,
+                signal_weights=lens["signal_weights"] if lens else None,
             )
             if not candidates:
                 await conn.execute(
@@ -118,10 +146,6 @@ async def check_and_refill(lead_id) -> None:
                 )
                 return
 
-            lens = await conn.fetchrow(
-                "select id, name, scraper_keys from lenses where id = $1",
-                hunt["lens_id"],
-            )
             stats = await dispatch.dispatch_targets(
                 conn, hunt["org_id"], lens, candidates, hunt_id=hunt["id"],
             )

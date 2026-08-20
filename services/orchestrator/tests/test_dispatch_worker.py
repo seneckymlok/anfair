@@ -60,6 +60,11 @@ class _StubFailure(Exception):
     pass
 
 
+async def _async(value):
+    """Lets a stub be written as a lambda returning a coroutine."""
+    return value
+
+
 async def _reset_org(pool, org_id):
     """Both tests reuse one org and one stub company, so each must start from
     a known-empty book: a leftover succeeded job from the previous test is
@@ -123,18 +128,22 @@ async def test_dispatch_worker_billing_and_scoring(monkeypatch):
     assert resp.status_code == 200, resp.text
     body = resp.json()
 
-    # A pasted target carries its own url, so website_discovery is not needed
-    # and the other four scrapers all enqueue.
+    # A pasted target carries its own url, so website_discovery is not needed.
+    # contact_discovery is absent because nothing is scored from it: it is
+    # deferred until the lead actually qualifies (dispatch.DEFERRED_UNTIL_
+    # QUALIFIED), so an unqualified lead never pays for an address nobody will
+    # write to. It is reported as skipped rather than silently dropped.
     assert body["jobs_enqueued"] == {
         "registry_lookup": 1,
         "financial_growth": 1,
         "ad_pixel_detect": 1,
         "tech_failure_grade": 1,
-        "contact_discovery": 1,
     }
-    # parse(1) + registry(1) + financial(3) + pixel(2) + tech(5)
-    # + contacts(2) = 14
-    assert body["credit_balance"] == start_balance - 14
+    assert body["jobs_skipped"]["contact_discovery"] == (
+        "runs once the lead qualifies"
+    )
+    # parse(1) + registry(1) + financial(3) + pixel(2) + tech(5) = 12
+    assert body["credit_balance"] == start_balance - 12
 
     for _ in range(10):
         if await poll_once() == 0:
@@ -165,7 +174,7 @@ async def test_dispatch_worker_billing_and_scoring(monkeypatch):
     # Only the failed job's own credit comes back: 12 spent, 3 refunded.
     assert await pool.fetchval(
         "select balance_credits from internal_wallets where org_id = $1", org_id
-    ) == start_balance - 14 + 3
+    ) == start_balance - 12 + 3
 
     lead = await pool.fetchrow(
         "select priority_score, priority_flag, signals from leads where org_id = $1",
@@ -179,10 +188,14 @@ async def test_dispatch_worker_billing_and_scoring(monkeypatch):
         # never evidence: it simply does not score.
         "recent_award": False,
     }
-    # ad_spend (25) + tech_failure (20) under the weights that make room for
-    # the timing signal; still short of the lens threshold of 70.
-    assert lead["priority_score"] == 45
-    assert lead["priority_flag"] is None  # threshold is 70
+    # ad_spend (30, strong) + tech_failure (10, supporting) = 40 against the
+    # bar of 60. One strong signal plus a supporting one is exactly the case
+    # 0030's calibration refuses to call qualified, and this lead having no
+    # contact_discovery job is the other half of that: it never qualified, so
+    # the deferred enrichment never ran.
+    assert lead["priority_score"] == 40
+    assert lead["priority_flag"] is None  # threshold is 60
+    assert "contact_discovery" not in jobs
 
     await pool.execute("delete from companies where ico = $1", TARGET["ico"])
     await close_pool()
@@ -244,9 +257,10 @@ async def test_schema_invalid_scraper_output_fails_and_refunds(monkeypatch):
     balance = await pool.fetchval(
         "select balance_credits from internal_wallets where org_id = $1", org_id
     )
-    # 14 spent; the failed pixel job (2) and the stubbed financial failure
-    # (3) both refund.
-    assert balance == 100 - 14 + 2 + 3
+    # 12 spent (contact_discovery is deferred until the lead qualifies, and
+    # this one never does); the failed pixel job (2) and the stubbed financial
+    # failure (3) both refund.
+    assert balance == 100 - 12 + 2 + 3
 
     await pool.execute("delete from companies where ico = $1", TARGET["ico"])
     await close_pool()
@@ -358,4 +372,142 @@ async def test_pool_size_is_reported_so_thin_results_can_say_so():
     await pool.execute(
         "delete from companies where ico in ('98000001', '98000002')"
     )
+    await close_pool()
+
+
+# Passes both strong signals for the performance_marketer lens: ad_spend (30)
+# from the stub pixel result above, plus financial_growth (30) from this. 60 is
+# exactly the bar, which is the case worth pinning — the calibration in 0030
+# promises that two strong signals qualify, so the boundary must qualify.
+QUALIFYING_FINANCIALS = {
+    "revenue_previous_year": 400000,
+    "revenue_current_year": 500000,
+    "revenue_growth_pct": 25.0,
+    # Scoring requires the period to end inside the freshness window; a filer
+    # whose newest statement is a decade old is not "growing".
+    "period": "2025-01..2025-12",
+}
+
+# A site with nothing wrong with it, so tech_failure does NOT pass and the
+# score lands on exactly 60 — two strong signals and nothing else. The default
+# stub above has a failing Lighthouse, which would push this to 70 and stop the
+# test from pinning the boundary the calibration actually promises.
+HEALTHY_SITE = {
+    "mobile_lighthouse_score": 95,
+    "https_enabled": True,
+    "footer_copyright_year": None,
+    "tech_stack": [],
+}
+
+STUB_CONTACTS = {
+    "emails": [{"value": "info@stub.example.sk", "confidence": "high"}],
+    "phones": [],
+    "pages_checked": ["https://stub.example.sk"],
+}
+
+
+@pytest.mark.asyncio
+async def test_contact_discovery_runs_only_once_a_lead_qualifies(monkeypatch):
+    """The deferred-enrichment contract, both halves.
+
+    A lead that clears its lens threshold gets contact_discovery enqueued and
+    charged after scoring — it is a lead we intend to write to, so it needs an
+    address. And it gets exactly one: finishing that job settles the lead,
+    which scores it again, which arrives back at the same enqueue point with
+    the same flag still set, so without the "already has one?" guard this would
+    bill an address every two seconds forever.
+    """
+    async def fake_resolve(prompt: str) -> LensRequest:
+        return LensRequest(
+            persona="performance_marketer",
+            region="SK",
+            industry_keywords=["stub"],
+            required_signals=["financial_growth", "ad_spend"],
+            nace_prefixes=[],
+            target_count=1,
+        )
+
+    monkeypatch.setattr(app_main, "resolve_lens_request", fake_resolve)
+    # Nothing fails here: financial_growth must succeed for the lead to reach
+    # the bar, so `failing` is set to a key this lens does not use.
+    _install_stubs(monkeypatch, failing="__none__")
+    monkeypatch.setitem(
+        SCRAPERS, "financial_growth", lambda params: _async(QUALIFYING_FINANCIALS)
+    )
+    monkeypatch.setitem(
+        SCRAPERS, "contact_discovery", lambda params: _async(STUB_CONTACTS)
+    )
+    monkeypatch.setitem(
+        SCRAPERS, "tech_failure_grade", lambda params: _async(HEALTHY_SITE)
+    )
+
+    token = await _sign_in()
+    pool = await get_pool()
+    org_id = await pool.fetchval(
+        """select om.org_id from organization_members om
+           join auth.users u on u.id = om.user_id where u.email = $1""",
+        EMAIL,
+    )
+    await _reset_org(pool, org_id)
+
+    transport = httpx.ASGITransport(app=app_main.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/orchestrate",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"prompt": "stubbed hunt", "targets": [TARGET]},
+            timeout=30,
+        )
+    assert resp.status_code == 200, resp.text
+    assert "contact_discovery" not in resp.json()["jobs_enqueued"]
+
+    # Drain: research settles, scoring flags the lead, the deferred job appears
+    # and is itself claimed on a later pass.
+    for _ in range(15):
+        await poll_once()
+        pending = await pool.fetchval(
+            """select count(*) from scrape_jobs
+               where status in ('queued','running') and org_id = $1""",
+            org_id,
+        )
+        if pending == 0:
+            break
+
+    lead = await pool.fetchrow(
+        "select id, priority_score, priority_flag from leads where org_id = $1",
+        org_id,
+    )
+    # Exactly the bar: ad_spend (30) + financial_growth (30), tech_failure not
+    # passing. "Two strong signals qualify" has to include the boundary or it
+    # is not the rule it claims to be.
+    assert lead["priority_score"] == 60
+    assert lead["priority_flag"] == "HIGH_PRIORITY_WASTE"
+
+    contact_jobs = await pool.fetch(
+        """select status from scrape_jobs
+           where lead_id = $1 and scraper_key = 'contact_discovery'""",
+        lead["id"],
+    )
+    assert len(contact_jobs) == 1, "qualification must enqueue exactly one"
+    assert contact_jobs[0]["status"] == "succeeded"
+
+    # The address landed on the shared company row, not the lead.
+    assert await pool.fetchval(
+        """select count(*) from contacts c
+           join leads l on l.company_id = c.company_id
+           where l.id = $1 and c.kind = 'email'""",
+        lead["id"],
+    ) == 1
+
+    # Re-entry guard: scoring the settled lead again must not queue a second.
+    from app.worker import _enqueue_post_qualification
+
+    await _enqueue_post_qualification({"lead_id": lead["id"], "org_id": org_id})
+    assert await pool.fetchval(
+        """select count(*) from scrape_jobs
+           where lead_id = $1 and scraper_key = 'contact_discovery'""",
+        lead["id"],
+    ) == 1
+
+    await pool.execute("delete from companies where ico = $1", TARGET["ico"])
     await close_pool()

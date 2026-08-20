@@ -1,7 +1,8 @@
 """The clock. Runs the standing work nobody is present to trigger.
 
-Four jobs, each with its own cadence: pull the day's contract awards, widen
+Five jobs, each with its own cadence: pull the day's contract awards, widen
 the company pool, look up websites for companies nobody has asked about yet,
+grade those websites so selection can rank on evidence instead of guessing,
 and sweep every active watch for companies that just became worth writing to.
 
 Two properties matter more than the loop itself.
@@ -24,7 +25,7 @@ import asyncio
 import logging
 import time
 
-from . import enrichment, procurement, sourcing, watches
+from . import enrichment, prequalify, procurement, sourcing, watches
 from .db import close_pool, get_pool
 
 log = logging.getLogger("anfair.scheduler")
@@ -42,6 +43,10 @@ TED_WINDOW_DAYS = 7
 # minute, so this is about four minutes of work — short enough not to hold up
 # the watch sweep, which runs from the same tick.
 WEBSITE_PREFETCH_BATCH = 250
+# Companies graded per pass. One HTTP request each at eight concurrent, so this
+# is a couple of minutes of work; it feeds on what website_prefetch discovers,
+# so a larger batch would outrun its own supply of newly-found sites.
+POOL_PREQUALIFY_BATCH = 200
 
 
 async def _ted_ingest() -> dict:
@@ -67,11 +72,16 @@ async def _website_prefetch() -> dict:
     return await enrichment.prefetch_websites(WEBSITE_PREFETCH_BATCH)
 
 
+async def _pool_prequalify() -> dict:
+    return await prequalify.prequalify(POOL_PREQUALIFY_BATCH)
+
+
 JOBS = {
     "ted_ingest_sk": _ted_ingest,
     "pool_growth": _pool_growth,
     "watch_sweep": _watch_sweep,
     "website_prefetch": _website_prefetch,
+    "pool_prequalify": _pool_prequalify,
 }
 
 

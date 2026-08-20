@@ -281,11 +281,16 @@ async def test_scoring_flags_full_pass_lead():
 
     # Without the win, the same lead drops below the bar: timing is what
     # carried it, which is the whole point of scoring the event.
+    #
+    # What is left is ad_spend (30, strong for this persona) plus tech_failure
+    # (10, supporting) = 40 against a bar of 60 — a direct demonstration of the
+    # calibration rule in 0030: two strong signals qualify, one strong plus a
+    # supporting one never does.
     await pool.execute(
         "delete from procurement_awards where notice_number = 'TEST-0001'"
     )
     outcome = await score_lead(lead_id)
-    assert outcome["score"] == 45
+    assert outcome["score"] == 40
     assert outcome["flag"] is None
 
     await close_pool()

@@ -123,7 +123,8 @@ async def _match_lens(org_id: UUID, request: LensRequest):
     is a 422, not a silent guess."""
     pool = await get_pool()
     row = await pool.fetchrow(
-        """select id, name, scraper_keys from lenses
+        """select id, name, scraper_keys, signal_weights, priority_threshold
+           from lenses
            where persona = $1 and (org_id = $2 or org_id is null)
            order by org_id nulls last
            limit 1""",
@@ -188,6 +189,7 @@ async def orchestrate(
             targets = await dispatch.select_candidates(
                 conn, identity.org_id, lens_request.region,
                 lens_request.nace_prefixes, lens_request.target_count,
+                signal_weights=lens["signal_weights"],
             )
             if not targets:
                 await credits.refund(identity.org_id, "ai.orchestrator_parse")

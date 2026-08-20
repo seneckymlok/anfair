@@ -1,12 +1,31 @@
 """Candidate selection and job dispatch, shared by /orchestrate and the
 worker's hunt-refill loop.
 
-Selection is ranked, not random. The pool accumulates knowledge over time
-(discovered websites, statement counts recorded at ingest), and the ranking
-spends it: companies with a proven website first, then companies with enough
-filed statements to even measure growth, then true unknowns; companies the
-pool already knows to be fully thin (web checked and none, fewer than two
-statements) are excluded outright — researching them again buys nothing.
+Selection is ranked, not random, and the ranking is built from the Lens's own
+signals rather than from generic proxies. The pool accumulates knowledge over
+time — websites discovered by enrichment, homepage evidence graded by
+prequalify, statement counts recorded at ingest, tender wins from the standing
+feed — and selection spends exactly the part of it the Lens is about to score:
+a lens weighting tech_failure ranks companies already known to have a weak
+site; one weighting ad_spend ranks companies already known to run ads; one
+weighting their absence ranks the confidently-quiet ones. Heaviest signal
+first, so the evidence that matters most to this Lens breaks ties first.
+
+That ordering is why a hunt can promise a real bar. Ranked blind, 3.6% of
+researched companies cleared their lens and a hunt for three returned three
+weak leads; ranked on evidence the pool already holds, the candidates most
+likely to qualify are researched first, and the goal is reachable inside the
+refill cap.
+
+Priors are priors. prequalify cannot run Lighthouse and cannot see into a tag
+manager, so `tech_weak` false means "no cheap evidence", not "healthy", and
+selection treats every unknown as merely unranked rather than excluded. The
+per-lead scrapers still decide the score; a bad prior costs a candidate slot,
+never a wrong lead.
+
+Companies the pool already knows to be fully thin (web checked and none, fewer
+than two statements) are excluded outright — researching them again buys
+nothing.
 """
 
 import logging
@@ -16,6 +35,94 @@ from .db import get_pool
 from .scrapers import SCRAPERS, URL_SCRAPERS
 
 log = logging.getLogger("anfair.dispatch")
+
+# Scrapers held back until a lead has actually qualified.
+#
+# Contact discovery is enrichment, not evidence: no signal is scored from it,
+# so running it during research spends two credits on every company to collect
+# addresses for the roughly three in four that will never be written to. The
+# worker enqueues it once scoring sets priority_flag, which is the first moment
+# the answer is worth having. Everything that *is* scored still runs up front —
+# a lead cannot be judged on evidence that was never gathered.
+DEFERRED_UNTIL_QUALIFIED = ("contact_discovery",)
+
+# How each scored signal is guessed at, cheaply, from what the pool already
+# knows — used only to order candidates, never to score them. A signal absent
+# from this map (active_and_incorporated) has no useful prior: the registry
+# ingest already keeps only active s.r.o./a.s., so every company in the pool
+# would rank identically on it.
+#
+# `nulls last` throughout: a company nobody has graded yet ranks below one with
+# positive evidence and above one with evidence against, which is the honest
+# place for an unknown.
+_SIGNAL_RANKING = {
+    "tech_failure":
+        "((c.site_signals->>'tech_weak')::boolean) desc nulls last",
+    "ad_spend":
+        "((c.site_signals->>'has_ads')::boolean) desc nulls last",
+    # Confident quiet only: a site whose tags are behind a tag manager or a
+    # consent gate is not evidence of absence (see prequalify).
+    "no_ad_spend":
+        "((c.site_signals->>'has_ads')::boolean is false"
+        " and (c.site_signals->>'ads_uncertain')::boolean is false)"
+        " desc nulls last",
+    # Two filed statements are what make year-over-year growth measurable at
+    # all; without them the signal cannot pass however well the company is
+    # doing.
+    "financial_growth":
+        "(coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc nulls last",
+    # Timing, not condition: a company the state has just paid has budget and
+    # a deadline now.
+    "recent_award":
+        "(select max(a.publication_date) from procurement_awards a"
+        "   where a.country = c.country and a.winner_ico = c.ico"
+        "     and a.publication_date >= current_date - 180) desc nulls last",
+}
+
+
+# Tie-break among signals a lens weights equally — which the system lenses do
+# deliberately (three strong signals at 30 each). Ordered by how selective the
+# prior is, rarest first: a fresh tender win separates a handful of companies
+# from the pool, while "has filed two statements" is true of 93 000 of them and
+# separates almost nobody. Sorting the sharpest discriminator first puts the
+# genuinely promising candidates at the front of the batch.
+#
+# jsonb cannot carry this: Postgres normalises object key order, so the order
+# weights were written in does not survive the round trip. This list is the
+# decision.
+_RANKING_TIEBREAK = (
+    "recent_award",
+    "tech_failure",
+    "no_ad_spend",
+    "ad_spend",
+    "financial_growth",
+    "active_and_incorporated",
+)
+
+
+def _ranking_terms(signal_weights: dict | None) -> list[str]:
+    """ORDER BY fragments for a lens's signals, heaviest first, ties broken by
+    _RANKING_TIEBREAK.
+
+    Only keys present in _SIGNAL_RANKING produce SQL, and the fragments are
+    fixed literals, so a lens row cannot inject anything here however its
+    weights were written."""
+    weights = signal_weights or {}
+
+    def sort_key(item):
+        key, weight = item
+        order = (
+            _RANKING_TIEBREAK.index(key)
+            if key in _RANKING_TIEBREAK
+            else len(_RANKING_TIEBREAK)
+        )
+        return (-weight, order)
+
+    ranked = sorted(
+        ((k, int(v)) for k, v in weights.items() if k in _SIGNAL_RANKING),
+        key=sort_key,
+    )
+    return [_SIGNAL_RANKING[k] for k, _ in ranked]
 
 
 async def lock_org_dispatch(conn, org_id) -> None:
@@ -67,10 +174,18 @@ async def count_matching(
 
 
 async def select_candidates(
-    db, org_id, region: str, nace_prefixes: list[str], count: int
+    db, org_id, region: str, nace_prefixes: list[str], count: int,
+    signal_weights: dict | None = None,
 ) -> list[dict]:
-    """Next-best untouched companies for this org. `db` is any asyncpg
-    executor (pool or connection), so refill can run inside a transaction."""
+    """Next-best untouched companies for this org, ranked on the evidence the
+    Lens is about to score. `db` is any asyncpg executor (pool or connection),
+    so refill can run inside a transaction.
+
+    signal_weights is the Lens's own weighting; passing it is what turns this
+    from "any company with a website" into "the companies most likely to
+    qualify for *this* Lens". Omitted, the generic ordering below still
+    applies, so an unweighted call degrades to the old behaviour rather than
+    failing."""
     nace_clause = ""
     params: list = [org_id, region]
     if nace_prefixes:
@@ -78,6 +193,17 @@ async def select_candidates(
         params.append(patterns)
         nace_clause = f"and c.nace_code like any(${len(params)})"
     params.append(count)
+
+    # The Lens's signals first, heaviest first; then the generic tail, which
+    # decides only among companies the signals could not separate.
+    order_by = ",\n              ".join([
+        *_ranking_terms(signal_weights),
+        "(c.website_url is not null) desc",
+        "(coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc",
+        "(c.website_checked_at is null) desc",
+        "c.updated_at desc",
+    ])
+
     rows = await db.fetch(
         f"""select c.country, c.ico, c.name
             from companies c
@@ -97,18 +223,7 @@ async def select_candidates(
               and not exists (select 1 from do_not_contact d
                               where d.org_id = $1 and d.company_id = c.id)
             order by
-              -- Timing outranks condition. A company that won a public
-              -- contract recently has budget and a deadline now, which is the
-              -- difference between a lead worth having and a lead worth
-              -- writing to today.
-              (select max(a.publication_date) from procurement_awards a
-                 where a.country = c.country and a.winner_ico = c.ico
-                   and a.publication_date >= current_date - 180
-              ) desc nulls last,
-              (c.website_url is not null) desc,
-              (coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc,
-              (c.website_checked_at is null) desc,
-              c.updated_at desc
+              {order_by}
             limit ${len(params)}""",
         *params,
     )
@@ -136,6 +251,8 @@ async def dispatch_targets(
     for key in lens["scraper_keys"]:
         if key not in SCRAPERS:
             jobs_skipped[key] = "not implemented yet"
+        elif key in DEFERRED_UNTIL_QUALIFIED:
+            jobs_skipped[key] = "runs once the lead qualifies"
 
     for target in targets:
         company_id = await conn.fetchval(
@@ -208,6 +325,7 @@ async def dispatch_targets(
                     "follow_up_scrapers": [
                         k for k in lens["scraper_keys"]
                         if k in URL_SCRAPERS and k in SCRAPERS
+                        and k not in DEFERRED_UNTIL_QUALIFIED
                     ],
                 }
             elif key in URL_SCRAPERS:

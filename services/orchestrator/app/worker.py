@@ -16,7 +16,7 @@ import logging
 
 from jsonschema import ValidationError, validate
 
-from . import credits, hunts, rag, scoring, telemetry
+from . import credits, dispatch, hunts, rag, scoring, telemetry
 from .config import get_settings
 from .db import get_pool
 from .scrapers import SCRAPERS
@@ -83,10 +83,106 @@ async def run_job(job) -> None:
             scored = None
             log.exception("scoring failed for lead %s", job["lead_id"])
         if scored is not None:
+            # Enrichment the lead has now earned, before the hunt is asked
+            # whether it is finished: these jobs make the lead pending again,
+            # so check_and_refill would otherwise declare a hunt fulfilled and
+            # then see fresh work appear under it.
+            if scored.get("flag") is not None:
+                try:
+                    await _enqueue_post_qualification(job)
+                except Exception:
+                    log.exception(
+                        "post-qualification enqueue failed for lead %s",
+                        job["lead_id"],
+                    )
             try:
                 await hunts.check_and_refill(job["lead_id"])
             except Exception:
                 log.exception("hunt refill failed for lead %s", job["lead_id"])
+
+
+async def _enqueue_post_qualification(job) -> None:
+    """Run the deferred, qualification-gated scrapers for a lead that just
+    cleared its lens threshold.
+
+    Contact discovery is held back during research (see
+    dispatch.DEFERRED_UNTIL_QUALIFIED) because nothing is scored from it. This
+    is the moment it pays: the lead is one we intend to write to, so it needs
+    an address.
+
+    Exactly once, and the guard has to be atomic to manage it. A lead's last
+    few scrape jobs finish inside the same worker batch, so two of them can see
+    "nothing pending" together, score together, and arrive here together; a
+    plain read-then-insert lets both pass and bills the address twice. Worse,
+    finishing a contact job settles the lead again, which scores it again,
+    which arrives back here with the same flag still set — an unguarded version
+    would queue one every couple of seconds forever. Hence the per-lead
+    advisory lock around check-and-insert: the loser of the race waits, then
+    sees the committed row and does nothing.
+
+    Billing follows the same contract as dispatch: the job row exists before
+    its deduction, and insufficient credits deletes the row rather than leaving
+    orphan spend."""
+    pool = await get_pool()
+    row = await pool.fetchrow(
+        """select l.lens_id, ln.scraper_keys, c.website_url
+           from leads l
+           join lenses ln on ln.id = l.lens_id
+           join companies c on c.id = l.company_id
+           where l.id = $1""",
+        job["lead_id"],
+    )
+    if row is None:
+        return
+
+    for key in dispatch.DEFERRED_UNTIL_QUALIFIED:
+        if key not in (row["scraper_keys"] or []) or key not in SCRAPERS:
+            continue
+        # Every deferred scraper reads a website; without one there is nothing
+        # to read and no reason to charge for the attempt.
+        if not row["website_url"]:
+            continue
+
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "select pg_advisory_xact_lock(hashtext($1::text))",
+                    f"deferred:{job['lead_id']}:{key}",
+                )
+                already = await conn.fetchval(
+                    """select 1 from scrape_jobs
+                       where lead_id = $1 and scraper_key = $2 limit 1""",
+                    job["lead_id"], key,
+                )
+                if already:
+                    job_id = None
+                else:
+                    job_id = await conn.fetchval(
+                        """insert into scrape_jobs
+                             (org_id, lead_id, scraper_key, params,
+                              credits_deducted)
+                           values ($1, $2, $3, $4, false)
+                           returning id""",
+                        job["org_id"], job["lead_id"], key,
+                        {"url": row["website_url"]},
+                    )
+        if job_id is None:
+            continue
+
+        try:
+            await credits.deduct(
+                job["org_id"], f"scrape.{key}", "scrape_job", job_id
+            )
+        except credits.InsufficientCredits:
+            await pool.execute("delete from scrape_jobs where id = $1", job_id)
+            log.info(
+                "%s for qualified lead %s dropped: insufficient credits",
+                key, job["lead_id"],
+            )
+            continue
+        await pool.execute(
+            "update scrape_jobs set credits_deducted = true where id = $1", job_id
+        )
 
 
 async def _execute_job(job) -> None:
