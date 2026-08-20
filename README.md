@@ -3,7 +3,7 @@
 Universal B2B lead generation and outreach engine. A user describes who they're looking for in
 plain language; Anfair figures out which data sources to check ("Dynamic Lenses"), pulls only real
 facts, drafts outreach that cannot contain invented facts (a 3-step anti-hallucination chain), and
-meters every action against an internal credit wallet.
+meters every action against an internal credit wallet
 
 A separate, permanent product from STP OS. Shares no runtime or database with it
 
