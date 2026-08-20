@@ -5,7 +5,7 @@ plain language; Anfair figures out which data sources to check ("Dynamic Lenses"
 facts, drafts outreach that cannot contain invented facts (a 3-step anti-hallucination chain), and
 meters every action against an internal credit wallet
 
-A separate, permanent product from STP OS. Shares no runtime or database with it.
+A separate, permanent product from STP OS. Shares no runtime or database with it
 
 ## Read this first
 
