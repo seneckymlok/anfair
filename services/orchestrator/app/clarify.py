@@ -69,10 +69,19 @@ class Criteria:
 # Stems are written already folded (no diacritics), because they are matched
 # against folded prompt text.
 _SIGNAL_WORDS = {
-    "tech_failure": ("web", "strank", "pomal", "rychl", "lighthouse", "mobil"),
+    # "rychl" was here and had to go: "rýchlo rastú" is a financial statement,
+    # not a complaint about a website, and it was reading as both. "pomal" is
+    # the unambiguous half of that pair.
+    "tech_failure": ("web", "strank", "pomal", "lighthouse", "mobil"),
     "ad_spend": ("reklam", "ads", "ppc", "kampa"),
     "financial_growth": ("rast", "trzb", "obrat", "financ"),
-    "recent_award": ("zakazk", "tender", "obstarava", "verejn", "ted"),
+    # "ted" (the EU tender database) was here and matched inside "teda", one of
+    # the commonest words in Slovak — every prompt containing it silently
+    # claimed the user had asked for tender winners. Named sources only work as
+    # stems when the name is not also a fragment of ordinary speech.
+    # Both stems, not a shorter one: Slovak declension drops the second e
+    # ("tendrom", "tendri"), while "tend" alone would also swallow "tendencia".
+    "recent_award": ("zakazk", "tender", "tendr", "obstarava", "verejn"),
     "no_ad_spend": ("bez reklam", "neinzeruj", "ziadne reklam"),
 }
 
