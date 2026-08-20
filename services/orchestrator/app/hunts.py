@@ -133,6 +133,11 @@ async def check_and_refill(lead_id) -> None:
                 criteria.get("nace_prefixes") or [],
                 batch,
                 signal_weights=lens["signal_weights"] if lens else None,
+                # Refills must target what the hunt was asked for. Older hunts
+                # have no region_codes/signals in their criteria and fall back
+                # to the previous nationwide behaviour rather than erroring.
+                regions=criteria.get("region_codes") or [],
+                required_signals=criteria.get("signals") or [],
             )
             if not candidates:
                 await conn.execute(

@@ -107,3 +107,11 @@ export const IconSort = (p: IconProps) => (
     <path d="M13 6h7M13 12h5M13 18h3" />
   </Svg>
 );
+
+/** A disclosure triangle. Rotated in CSS rather than swapped for a second
+ * glyph, so the open/closed transition can animate. */
+export const IconCaret = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m9 6 6 6-6 6" />
+  </Svg>
+);

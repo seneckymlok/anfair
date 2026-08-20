@@ -89,13 +89,28 @@ export async function runHunt(
       message: `Nečitateľné riadky cieľov: ${bad.join(" | ")} (očakávam KRAJINA;IČO;URL;NÁZOV)`,
     };
 
+  // Criteria confirmed in the clarify step travel back verbatim, so the engine
+  // does not re-parse the prompt (which would charge a second time and could
+  // resolve differently than what the user just agreed to).
+  const rawCriteria = String(formData.get("criteria") ?? "");
+  let criteria: unknown = undefined;
+  if (rawCriteria) {
+    try {
+      criteria = JSON.parse(rawCriteria);
+    } catch {
+      return { ok: false, message: "Kritériá sa nepodarilo prečítať." };
+    }
+  }
+
   const { status, body } = await orchestratorFetch("/orchestrate", {
     method: "POST",
     // No targets pasted -> the engine selects them from the registry pool
     // using the criteria parsed out of the prompt.
-    body: JSON.stringify(
-      targets.length > 0 ? { prompt, targets } : { prompt },
-    ),
+    body: JSON.stringify({
+      prompt,
+      ...(targets.length > 0 ? { targets } : {}),
+      ...(criteria ? { criteria } : {}),
+    }),
   });
 
   if (status === 402)
@@ -665,4 +680,71 @@ export async function removeLeadsFromFolder(
 
   revalidatePath("/kniha");
   return { ok: true, message: "Odobrané z priečinka." };
+}
+
+export type ClarifyResult = {
+  ok: boolean;
+  message?: string;
+  ready?: boolean;
+  questions?: {
+    id: string;
+    header: string;
+    question: string;
+    multi_select: boolean;
+    options: { value: string; label: string; count: number | null }[];
+  }[];
+  criteria?: Record<string, unknown>;
+  lensName?: string;
+  poolMatches?: number;
+  estimate?: {
+    per_company: number;
+    companies: number;
+    credits: number;
+    scrapers: number;
+  };
+  balance?: number;
+};
+
+/** Resolve a prompt into criteria and ask only what is still missing.
+ *
+ * Called again with each round of answers: the engine decides what is still
+ * open, so the client never has to model the question order itself. */
+export async function clarifyHunt(
+  prompt: string,
+  answers: Record<string, string[]>,
+  criteria?: Record<string, unknown>,
+): Promise<ClarifyResult> {
+  if (prompt.trim().length < 3)
+    return { ok: false, message: "Popíšte, koho hľadáte." };
+
+  const { status, body } = await orchestratorFetch("/clarify", {
+    method: "POST",
+    // Passing the previous round's criteria back is what keeps a multi-round
+    // clarification to a single parse charge.
+    body: JSON.stringify({
+      prompt: prompt.trim(),
+      answers,
+      ...(criteria ? { criteria } : {}),
+    }),
+  });
+
+  if (status === 402)
+    return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
+  if (status === 503)
+    return { ok: false, message: "AI engine nie je nakonfigurovaný (chýba API kľúč)." };
+  if (status === 422 && typeof body?.detail?.message === "string")
+    return { ok: false, message: body.detail.message };
+  if (status !== 200)
+    return { ok: false, message: `Chyba enginu (${status}).` };
+
+  return {
+    ok: true,
+    ready: body.ready as boolean,
+    questions: body.questions,
+    criteria: body.criteria,
+    lensName: body.lens_name as string,
+    poolMatches: body.pool_matches as number,
+    estimate: body.estimate,
+    balance: body.credit_balance as number,
+  };
 }

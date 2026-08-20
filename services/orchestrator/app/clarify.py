@@ -1,0 +1,356 @@
+"""Ask, but only when the answer changes something.
+
+/orchestrate used to take a sentence and guess the rest: how many companies to
+research (which is money), which region, which industry, and what makes a lead
+worth having. Two of those guesses it then threw away — `industry_keywords` and
+`required_signals` were parsed out of the prompt and read by nothing.
+
+This module decides which of those gaps are worth one question, and answers
+them with the pool rather than with the model. Every option carries the count
+it would actually match, queried live under the same filters selection uses, so
+a choice can never lead to an empty hunt. That is the same rule the rest of the
+product runs on — never state what you have not verified — applied to the
+question instead of the answer.
+
+Detection is deliberately deterministic rather than a second model call. The
+agent always returns a region and a count whether or not the prompt mentioned
+either, so asking it "were you sure?" is worthless; reading the prompt for a
+number, a place name or an industry word is cheap, debuggable, and cannot
+hallucinate a confidence it does not have.
+"""
+
+import re
+import unicodedata
+
+from .dispatch import DEFERRED_UNTIL_QUALIFIED
+from .taxonomy import (
+    NACE_DIVISIONS,
+    REGION_ALIASES,
+    SK_REGIONS,
+    nace_label,
+    region_label,
+)
+
+# Three at most. Past that it stops being a clarification and becomes a form,
+# and the whole point is that a specific prompt runs untouched.
+MAX_QUESTIONS = 3
+
+
+class Criteria:
+    """The resolved search, after the model's parse and the user's answers.
+
+    A separate object rather than extra fields on LensRequest, because
+    LensRequest *is* the model's tool schema — anything added there is a field
+    the model gets asked to fill, and NUTS region codes are precisely what it
+    cannot know. Verified: adding one put `region_codes` straight into
+    model_json_schema()."""
+
+    def __init__(self, lens_request, region_codes=None, signals=None, count=None):
+        self.persona = lens_request.persona
+        self.country = lens_request.region
+        self.nace_prefixes = list(lens_request.nace_prefixes or [])
+        self.region_codes = list(region_codes or [])
+        self.signals = list(signals or lens_request.required_signals or [])
+        self.count = count or lens_request.target_count
+
+    def as_dict(self) -> dict:
+        return {
+            "persona": self.persona,
+            "country": self.country,
+            "nace_prefixes": self.nace_prefixes,
+            "region_codes": self.region_codes,
+            "region_labels": [region_label(c) for c in self.region_codes],
+            "nace_labels": [nace_label(c) for c in self.nace_prefixes],
+            "signals": self.signals,
+            "count": self.count,
+        }
+
+# Signals a user can ask for by name, with the words that count as asking.
+# Stems are written already folded (no diacritics), because they are matched
+# against folded prompt text.
+_SIGNAL_WORDS = {
+    "tech_failure": ("web", "strank", "pomal", "rychl", "lighthouse", "mobil"),
+    "ad_spend": ("reklam", "ads", "ppc", "kampa"),
+    "financial_growth": ("rast", "trzb", "obrat", "financ"),
+    "recent_award": ("zakazk", "tender", "obstarava", "verejn", "ted"),
+    "no_ad_spend": ("bez reklam", "neinzeruj", "ziadne reklam"),
+}
+
+_SIGNAL_LABELS = {
+    "tech_failure": "Slabý web",
+    "ad_spend": "Beží reklamy",
+    "financial_growth": "Rastúce tržby",
+    "recent_award": "Čerstvá verejná zákazka",
+    "no_ad_spend": "Žiadne reklamy",
+}
+
+# Slovak number words worth recognising; beyond ten, people write digits.
+_NUMBER_WORDS = (
+    "jedn", "dve", "dva", "tri", "štyri", "päť", "šesť", "sedem", "osem",
+    "deväť", "desať", "dvadsať", "päťdesiat",
+)
+
+
+def _fold(text: str) -> str:
+    """Lowercase and strip diacritics.
+   
+    Slovak is routinely typed without them — "kosicky kraj", "zilina",
+    "trzby" — and matching on the accented form only meant those prompts
+    silently failed to name a region the user had clearly named. Decompose,
+    drop the combining marks, recompose."""
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", text.lower())
+        if not unicodedata.combining(ch)
+    )
+
+
+def _mentions_count(prompt: str) -> bool:
+    return bool(re.search(r"\d", prompt)) or any(
+        w in prompt for w in _NUMBER_WORDS
+    )
+
+
+def _mentions_region(prompt: str) -> list[str]:
+    """Region codes the prompt names, by region word or by its main city.
+
+    City names are matched only to their region, never stored as a filter:
+    `municipality` is empty for every company in the pool, so "in Košice" can
+    honestly narrow to Košický kraj and no further. Promising the city would be
+    a filter that silently does nothing."""
+    folded = _fold(prompt)
+    hits: list[str] = []
+    for code, label in SK_REGIONS.items():
+        # "Bratislavský kraj" -> "bratisl", which also catches "v Bratislave".
+        stem = _fold(label.split()[0])[:7]
+        if stem in folded:
+            hits.append(code)
+    # Towns, which is what people actually type when they mean a region.
+    for alias, code in REGION_ALIASES.items():
+        if alias in folded and code not in hits:
+            hits.append(code)
+    return hits
+
+
+def _mentions_signals(prompt: str) -> list[str]:
+    lowered = _fold(prompt)
+    # Longest-phrase first: "bez reklam" must win over "reklam", or asking for
+    # the absence of ads would be read as asking for their presence.
+    found: list[str] = []
+    if any(w in lowered for w in _SIGNAL_WORDS["no_ad_spend"]):
+        found.append("no_ad_spend")
+    for key, words in _SIGNAL_WORDS.items():
+        if key == "no_ad_spend" or key in found:
+            continue
+        if key == "ad_spend" and "no_ad_spend" in found:
+            continue
+        if any(w in lowered for w in words):
+            found.append(key)
+    return found
+
+
+async def _region_options(db, org_id, nace_prefixes: list[str]) -> list[dict]:
+    """Regions with the number of untouched companies each would yield, under
+    the industry already chosen. Empty regions are dropped rather than offered
+    and then apologised for."""
+    nace_clause = ""
+    params: list = [org_id]
+    if nace_prefixes:
+        params.append([f"{p.rstrip('%')}%" for p in nace_prefixes])
+        nace_clause = f"and c.nace_code like any(${len(params)})"
+    rows = await db.fetch(
+        f"""select c.region, count(*) n
+            from companies c
+            where c.country = 'SK' and c.region is not null
+              and c.source in ('registeruz_ingest', 'ted_award')
+              and c.name !~* 'v likvid|v konkurz'
+              {nace_clause}
+              and not exists (select 1 from leads l
+                              where l.org_id = $1 and l.company_id = c.id)
+              and not exists (select 1 from do_not_contact d
+                              where d.org_id = $1 and d.company_id = c.id)
+            group by c.region order by n desc""",
+        *params,
+    )
+    return [
+        {"value": r["region"], "label": region_label(r["region"]), "count": r["n"]}
+        for r in rows
+        if r["n"] > 0
+    ]
+
+
+async def _industry_options(db, org_id, regions: list[str]) -> list[dict]:
+    """The eight largest NACE divisions available, named. Only divisions this
+    module can label are offered — an option reading "NACE 82" asks the user to
+    know the classification, which is the opposite of clarifying."""
+    region_clause = ""
+    params: list = [org_id]
+    if regions:
+        params.append(regions)
+        region_clause = f"and c.region = any(${len(params)})"
+    rows = await db.fetch(
+        f"""select left(c.nace_code, 2) div, count(*) n
+            from companies c
+            where c.country = 'SK' and c.nace_code is not null
+              and c.source in ('registeruz_ingest', 'ted_award')
+              and c.name !~* 'v likvid|v konkurz'
+              {region_clause}
+              and not exists (select 1 from leads l
+                              where l.org_id = $1 and l.company_id = c.id)
+              and not exists (select 1 from do_not_contact d
+                              where d.org_id = $1 and d.company_id = c.id)
+            group by 1 order by n desc limit 24""",
+        *params,
+    )
+    return [
+        {"value": r["div"], "label": nace_label(r["div"]), "count": r["n"]}
+        for r in rows
+        if r["div"] in NACE_DIVISIONS
+    ][:8]
+
+
+async def _signal_options(db, org_id, regions: list[str], nace_prefixes: list[str]) -> list[dict]:
+    """How many pool companies already show each signal, from the cheap priors
+    prequalify records. These are priors, not verdicts — the count is what the
+    hunt would rank towards, not a promise of how many will score."""
+    clauses: list[str] = []
+    params: list = [org_id]
+    if regions:
+        params.append(regions)
+        clauses.append(f"and c.region = any(${len(params)})")
+    if nace_prefixes:
+        params.append([f"{p.rstrip('%')}%" for p in nace_prefixes])
+        clauses.append(f"and c.nace_code like any(${len(params)})")
+    where = "\n              ".join(clauses)
+
+    row = await db.fetchrow(
+        f"""select
+              count(*) filter (
+                where (c.site_signals->>'tech_weak')::boolean) tech_failure,
+              count(*) filter (
+                where (c.site_signals->>'has_ads')::boolean) ad_spend,
+              count(*) filter (
+                where (c.site_signals->>'has_ads')::boolean is false
+                  and (c.site_signals->>'ads_uncertain')::boolean is false
+                  and c.site_signals is not null) no_ad_spend,
+              count(*) filter (
+                where coalesce((c.raw->>'statement_count')::int, 0) >= 2
+              ) financial_growth,
+              count(*) filter (
+                where exists (select 1 from procurement_awards a
+                              where a.country = c.country and a.winner_ico = c.ico
+                                and a.publication_date >= current_date - 180)
+              ) recent_award
+            from companies c
+            where c.country = 'SK'
+              and c.source in ('registeruz_ingest', 'ted_award')
+              and c.name !~* 'v likvid|v konkurz'
+              {where}
+              and not exists (select 1 from leads l
+                              where l.org_id = $1 and l.company_id = c.id)
+              and not exists (select 1 from do_not_contact d
+                              where d.org_id = $1 and d.company_id = c.id)""",
+        *params,
+    )
+    return [
+        {"value": key, "label": _SIGNAL_LABELS[key], "count": row[key]}
+        for key in ("recent_award", "tech_failure", "financial_growth", "ad_spend", "no_ad_spend")
+        if row[key] and row[key] > 0
+    ]
+
+
+async def build_questions(
+    db, org_id, prompt: str, criteria: "Criteria", answered: set[str]
+) -> list[dict]:
+    """The gaps worth one question each, in the order they narrow the search.
+
+    Industry before region before signals, because each query is scoped by the
+    answers above it: asking for a region first would offer counts that the
+    industry answer then invalidates."""
+    questions: list[dict] = []
+    regions = criteria.region_codes
+    nace = criteria.nace_prefixes
+
+    if "industry" not in answered and not nace:
+        options = await _industry_options(db, org_id, regions)
+        if len(options) > 1:
+            questions.append({
+                "id": "industry",
+                "header": "Odvetvie",
+                "question": "V ktorom odvetví má Anfair hľadať?",
+                "multi_select": True,
+                "options": options,
+            })
+
+    if "region" not in answered and not regions and not _mentions_region(prompt):
+        options = await _region_options(db, org_id, nace)
+        if len(options) > 1:
+            questions.append({
+                "id": "region",
+                "header": "Región",
+                "question": "V ktorom kraji?",
+                "multi_select": True,
+                "options": options,
+            })
+
+    if (
+        "signals" not in answered
+        and not criteria.signals
+        and not _mentions_signals(prompt)
+    ):
+        options = await _signal_options(db, org_id, regions, nace)
+        if len(options) > 1:
+            questions.append({
+                "id": "signals",
+                "header": "Čo hľadáme",
+                "question": "Čo robí firmu dobrým leadom?",
+                "multi_select": True,
+                "options": options,
+            })
+
+    if "count" not in answered and not _mentions_count(prompt):
+        questions.append({
+            "id": "count",
+            "header": "Počet",
+            "question": "Koľko kvalifikovaných leadov?",
+            "multi_select": False,
+            # No pool count: this is a goal, not a slice of the pool.
+            "options": [
+                {"value": "3", "label": "3", "count": None},
+                {"value": "5", "label": "5", "count": None},
+                {"value": "10", "label": "10", "count": None},
+                {"value": "25", "label": "25", "count": None},
+            ],
+        })
+
+    return questions[:MAX_QUESTIONS]
+
+
+async def estimate_cost(db, lens, count: int) -> dict:
+    """What this hunt will spend, before it spends it.
+
+    Priced from credit_costs and the lens's own scraper set, not a constant, so
+    it stays correct when either changes. Two honest caveats are folded in:
+    contact discovery is excluded because it only runs for leads that qualify,
+    and the company count is the *planning* number — the refill loop
+    over-fetches because most candidates legitimately will not clear the bar,
+    so quoting `count` companies would understate the bill by roughly three
+    times."""
+    from .hunts import REFILL_OVERFETCH
+
+    keys = [
+        k for k in (lens["scraper_keys"] or [])
+        if k not in DEFERRED_UNTIL_QUALIFIED
+    ]
+    rows = await db.fetch(
+        "select action_key, credits from credit_costs where action_key = any($1)",
+        [f"scrape.{k}" for k in keys],
+    )
+    per_company = sum(r["credits"] for r in rows)
+    companies = count * REFILL_OVERFETCH
+    return {
+        "per_company": per_company,
+        "companies": companies,
+        # +1 for the orchestrator parse itself.
+        "credits": per_company * companies + 1,
+        "scrapers": len(keys),
+    }

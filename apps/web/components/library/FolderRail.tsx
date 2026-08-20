@@ -14,23 +14,54 @@ import {
   addLeadsToFolder,
   createFolder,
   deleteFolder,
+  removeLeadsFromFolder,
   type ActionState,
 } from "@/app/actions";
-import { IconClose, IconPlus } from "@/components/icons";
+import { IconCaret, IconClose, IconPlus } from "@/components/icons";
 
 export type Folder = { id: string; name: string; count: number };
+
+/** What an expanded folder shows. Enough to recognise a company and open it —
+ * anything more and the rail becomes a second list competing with the real one. */
+export type FolderEntry = {
+  id: string;
+  name: string;
+  score: number;
+  flagged: boolean;
+};
 
 export function FolderRail({
   folders,
   activeId,
+  entriesFor,
+  selectedLeadId,
   onPick,
+  onSelectLead,
   onDropLeads,
 }: {
   folders: Folder[];
   activeId: string | null;
+  /** Members of one folder, resolved lazily so collapsed folders cost nothing. */
+  entriesFor: (folderId: string) => FolderEntry[];
+  selectedLeadId: string | null;
   onPick: (id: string | null) => void;
+  onSelectLead: (leadId: string) => void;
   onDropLeads: (folderId: string, leadIds: string[]) => void;
 }) {
+  // Expansion is independent of filtering on purpose: looking inside a folder
+  // and narrowing the whole list to it are two different intentions, and
+  // conflating them means you cannot peek without losing your place.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+
+  function toggleExpanded(id: string) {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -113,9 +144,13 @@ export function FolderRail({
                   e.preventDefault();
                   setDropTarget(null);
                   const raw = e.dataTransfer.getData("text/anfair-leads");
-                  if (raw) onDropLeads(f.id, raw.split(","));
+                  if (raw) {
+                    onDropLeads(f.id, raw.split(","));
+                    // Open it: the point of dropping is to see it land.
+                    setExpanded((prev) => new Set(prev).add(f.id));
+                  }
                 }}
-                className={`group flex items-center gap-1 rounded-md ${
+                className={`group flex items-center gap-0.5 rounded-md ${
                   dropTarget === f.id
                     ? "bg-lime/15 ring-1 ring-inset ring-lime/50"
                     : activeId === f.id
@@ -124,9 +159,25 @@ export function FolderRail({
                 }`}
               >
                 <button
+                  onClick={() => toggleExpanded(f.id)}
+                  aria-expanded={expanded.has(f.id)}
+                  aria-label={
+                    expanded.has(f.id)
+                      ? `Zbaliť ${f.name}`
+                      : `Rozbaliť ${f.name}`
+                  }
+                  disabled={f.count === 0}
+                  className="t shrink-0 rounded p-0.5 text-muted hover:text-ink disabled:opacity-30"
+                >
+                  <IconCaret
+                    size={13}
+                    className={`transition-transform ${expanded.has(f.id) ? "rotate-90" : ""}`}
+                  />
+                </button>
+                <button
                   onClick={() => onPick(activeId === f.id ? null : f.id)}
                   aria-pressed={activeId === f.id}
-                  className="min-w-0 flex-1 px-1.5 py-1 text-left"
+                  className="min-w-0 flex-1 py-1 pr-1 text-left"
                 >
                   <span className="flex items-baseline gap-2">
                     <span
@@ -143,6 +194,46 @@ export function FolderRail({
                 </button>
                 <DeleteFolder id={f.id} name={f.name} />
               </div>
+
+              {expanded.has(f.id) && (
+                <ul className="mb-1 ml-3 border-l border-edge pl-1">
+                  {entriesFor(f.id).map((entry) => (
+                    <li key={entry.id} className="group/row flex items-center">
+                      <button
+                        onClick={() => onSelectLead(entry.id)}
+                        aria-current={entry.id === selectedLeadId ? "true" : undefined}
+                        className={`t min-w-0 flex-1 rounded-md px-1.5 py-0.5 text-left ${
+                          entry.id === selectedLeadId
+                            ? "bg-surface-2"
+                            : "hover:bg-surface"
+                        }`}
+                      >
+                        <span className="flex items-baseline gap-1.5">
+                          <span
+                            className={`min-w-0 flex-1 truncate text-[12px] ${
+                              entry.id === selectedLeadId ? "text-ink" : "text-muted"
+                            }`}
+                          >
+                            {entry.name}
+                          </span>
+                          <span
+                            className={`shrink-0 tabular-nums text-[11px] ${
+                              entry.flagged ? "text-lime-strong" : "text-muted"
+                            }`}
+                          >
+                            {entry.score}
+                          </span>
+                        </span>
+                      </button>
+                      <RemoveFromFolder
+                        folderId={f.id}
+                        leadId={entry.id}
+                        name={entry.name}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
             </li>
           ))}
         </ul>
@@ -172,6 +263,37 @@ function DeleteFolder({ id, name }: { id: string; name: string }) {
         className="t mr-1 rounded p-0.5 text-muted opacity-0 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
       >
         <IconClose size={12} />
+      </button>
+    </form>
+  );
+}
+
+/** Removing one company from one folder. Lives on the expanded row because
+ * that is the only place the membership is visible — offering it anywhere else
+ * would mean guessing which folder was meant. */
+function RemoveFromFolder({
+  folderId,
+  leadId,
+  name,
+}: {
+  folderId: string;
+  leadId: string;
+  name: string;
+}) {
+  const [, action, pending] = useActionState<ActionState | null, FormData>(
+    removeLeadsFromFolder,
+    null,
+  );
+  return (
+    <form action={action}>
+      <input type="hidden" name="folder_id" value={folderId} />
+      <input type="hidden" name="lead_ids" value={leadId} />
+      <button
+        disabled={pending}
+        aria-label={`Odobrať ${name} z priečinka`}
+        className="t mr-0.5 rounded p-0.5 text-muted opacity-0 hover:text-danger focus-visible:opacity-100 group-hover/row:opacity-100"
+      >
+        <IconClose size={11} />
       </button>
     </form>
   );

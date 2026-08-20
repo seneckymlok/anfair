@@ -28,7 +28,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import credits, dispatch, rag, scheduler, telemetry, worker
+from . import clarify, credits, dispatch, rag, scheduler, telemetry, worker
 from .agent import LensRequest, resolve_lens_request
 from .auth import Identity, get_identity
 from .credits import require_credits
@@ -89,11 +89,27 @@ class Target(BaseModel):
     url: str | None = None
 
 
+class ResolvedCriteria(BaseModel):
+    """What /clarify settled on, handed back verbatim.
+
+    When present the agent is not re-run: the parse already happened during
+    clarification and running it twice would charge twice and could resolve
+    differently the second time, quietly contradicting the criteria the user
+    just confirmed."""
+    persona: str
+    country: str = Field(pattern="^(SK|CZ)$")
+    nace_prefixes: list[str] = Field(default_factory=list, max_length=24)
+    region_codes: list[str] = Field(default_factory=list, max_length=16)
+    signals: list[str] = Field(default_factory=list, max_length=8)
+    count: int = Field(default=10, ge=1, le=100)
+
+
 class OrchestrateRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=2000)
     # Optional override. Without it, targets are selected from the ingested
     # companies pool by the criteria the agent parses out of the prompt.
     targets: list[Target] | None = Field(default=None, max_length=100)
+    criteria: ResolvedCriteria | None = None
 
 
 class OrchestrateResponse(BaseModel):
@@ -142,12 +158,144 @@ async def _match_lens(org_id: UUID, request: LensRequest):
     return row
 
 
+class ClarifyRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=2000)
+    # Answers already given, keyed by question id. Values are the option
+    # values; the count question carries a single numeric string.
+    answers: dict[str, list[str]] = Field(default_factory=dict)
+    # The criteria from the previous round. Present on every round after the
+    # first, and its presence is what makes follow-up rounds skip the model —
+    # without it each round re-parsed the same sentence and charged for it
+    # again, so a three-question clarification cost three parse credits.
+    criteria: ResolvedCriteria | None = None
+
+
+class ClarifyResponse(BaseModel):
+    ready: bool
+    questions: list[dict] = []
+    criteria: dict
+    lens_id: str
+    lens_name: str
+    pool_matches: int
+    estimate: dict
+    credit_balance: int
+
+
+@app.post("/clarify", response_model=ClarifyResponse)
+async def clarify_route(
+    body: ClarifyRequest,
+    identity: Identity = Depends(require_credits("ai.orchestrator_parse")),
+):
+    """Resolve a prompt into criteria, and say what still needs asking.
+
+    Charged the same single parse credit as /orchestrate used to be, and
+    /orchestrate no longer charges it when handed resolved criteria — so a
+    clarified hunt costs exactly what an unclarified one did, and asking
+    questions is free.
+    """
+    telemetry.bind(org_id=identity.org_id, purpose="orchestrator_parse")
+
+    if body.criteria is not None:
+        # A later round of the same clarification: the sentence was already
+        # parsed, so give this request's parse credit back and re-resolve from
+        # what the user has confirmed instead of asking the model again.
+        await credits.refund(identity.org_id, "ai.orchestrator_parse")
+        lens_request = LensRequest(
+            persona=body.criteria.persona,
+            region=body.criteria.country,
+            nace_prefixes=body.criteria.nace_prefixes,
+            required_signals=body.criteria.signals,
+            target_count=body.criteria.count,
+        )
+        prior_regions = body.criteria.region_codes
+    else:
+        try:
+            lens_request = await resolve_lens_request(body.prompt)
+        except LLMNotConfigured:
+            await credits.refund(identity.org_id, "ai.orchestrator_parse")
+            raise HTTPException(
+                status_code=503,
+                detail={"error": "not_configured", "message": "No LLM provider configured."},
+            )
+        except Exception as exc:
+            await credits.refund(identity.org_id, "ai.orchestrator_parse")
+            log.exception("orchestrator agent failed")
+            raise HTTPException(status_code=502, detail={"error": "agent_failed"}) from exc
+        prior_regions = []
+
+    lens = await _match_lens(identity.org_id, lens_request)
+    answers = body.answers or {}
+
+    # Answers override the parse; the prompt's own words fill anything unasked.
+    regions = (
+        answers.get("region")
+        or prior_regions
+        or clarify._mentions_region(body.prompt)
+    )
+    signals = answers.get("signals") or clarify._mentions_signals(body.prompt)
+    nace = answers.get("industry") or list(lens_request.nace_prefixes or [])
+    count = None
+    if answers.get("count"):
+        try:
+            count = max(1, min(100, int(answers["count"][0])))
+        except (ValueError, IndexError):
+            count = None
+
+    criteria = clarify.Criteria(
+        lens_request, region_codes=regions, signals=signals, count=count
+    )
+    criteria.nace_prefixes = nace
+
+    pool = await get_pool()
+    questions = await clarify.build_questions(
+        pool, identity.org_id, body.prompt, criteria, set(answers.keys())
+    )
+    pool_matches = await dispatch.count_matching(
+        pool, identity.org_id, criteria.country, criteria.nace_prefixes,
+        regions=criteria.region_codes,
+    )
+    estimate = await clarify.estimate_cost(pool, lens, criteria.count)
+    balance = await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1",
+        identity.org_id,
+    )
+
+    return ClarifyResponse(
+        ready=len(questions) == 0,
+        questions=questions,
+        criteria=criteria.as_dict(),
+        lens_id=str(lens["id"]),
+        lens_name=lens["name"],
+        pool_matches=pool_matches,
+        estimate=estimate,
+        credit_balance=balance,
+    )
+
+
 @app.post("/orchestrate", response_model=OrchestrateResponse)
 async def orchestrate(
     body: OrchestrateRequest,
     identity: Identity = Depends(require_credits("ai.orchestrator_parse")),
 ):
     telemetry.bind(org_id=identity.org_id, purpose="orchestrator_parse")
+
+    if body.criteria is not None:
+        # Confirmed criteria: /clarify already paid for the parse, so give this
+        # request's parse credit back rather than charging for the same work
+        # twice.
+        await credits.refund(identity.org_id, "ai.orchestrator_parse")
+        lens_request = LensRequest(
+            persona=body.criteria.persona,
+            region=body.criteria.country,
+            nace_prefixes=body.criteria.nace_prefixes,
+            required_signals=body.criteria.signals,
+            target_count=body.criteria.count,
+        )
+        return await _run_hunt(
+            identity, body, lens_request,
+            region_codes=body.criteria.region_codes,
+        )
+
     # The parse credit is already deducted by the dependency; if the agent
     # itself cannot run, give it back — nothing was produced.
     try:
@@ -169,7 +317,22 @@ async def orchestrate(
         log.exception("orchestrator agent failed")
         raise HTTPException(status_code=502, detail={"error": "agent_failed"}) from exc
 
+    return await _run_hunt(identity, body, lens_request)
+
+
+async def _run_hunt(
+    identity: Identity,
+    body: "OrchestrateRequest",
+    lens_request: LensRequest,
+    region_codes: list[str] | None = None,
+):
+    """Select, create and charge — shared by the parsed and the confirmed path.
+
+    Both must behave identically once criteria exist; keeping one body is what
+    guarantees a clarified hunt and a one-shot hunt select from the pool the
+    same way, rather than two code paths drifting apart."""
     lens = await _match_lens(identity.org_id, lens_request)
+    regions = list(region_codes or [])
 
     pool = await get_pool()
     targets = [t.model_dump() for t in body.targets] if body.targets else []
@@ -190,6 +353,8 @@ async def orchestrate(
                 conn, identity.org_id, lens_request.region,
                 lens_request.nace_prefixes, lens_request.target_count,
                 signal_weights=lens["signal_weights"],
+                regions=regions,
+                required_signals=lens_request.required_signals,
             )
             if not targets:
                 await credits.refund(identity.org_id, "ai.orchestrator_parse")
@@ -209,10 +374,12 @@ async def orchestrate(
             auto_selected = True
             pool_matches = await dispatch.count_matching(
                 conn, identity.org_id, lens_request.region,
-                lens_request.nace_prefixes,
+                lens_request.nace_prefixes, regions=regions,
             )
             # The hunt contract: requested_count qualified leads. The worker
-            # refills from the pool every time research settles short of it.
+            # refills from the pool every time research settles short of it —
+            # and refills must use the *same* targeting, so region codes and
+            # requested signals are stored alongside the rest.
             hunt_id = await conn.fetchval(
                 """insert into hunts
                      (org_id, lens_id, prompt, requested_count, criteria)
@@ -223,6 +390,8 @@ async def orchestrate(
                 {
                     "region": lens_request.region,
                     "nace_prefixes": lens_request.nace_prefixes,
+                    "region_codes": regions,
+                    "signals": lens_request.required_signals,
                 },
             )
 

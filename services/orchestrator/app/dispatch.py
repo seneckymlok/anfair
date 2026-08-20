@@ -23,6 +23,12 @@ selection treats every unknown as merely unranked rather than excluded. The
 per-lead scrapers still decide the score; a bad prior costs a candidate slot,
 never a wrong lead.
 
+Region is part of that too, and was the most conspicuous thing missing:
+`companies.region` is populated for 100 799 of 101 005 rows as NUTS codes and
+selection never looked at it, so "agencies in Bratislava" was unanswerable
+against data the pool already held. City-level still is — `municipality` is
+empty for every row — which is why the interface offers regions and not towns.
+
 Companies the pool already knows to be fully thin (web checked and none, fewer
 than two statements) are excluded outright — researching them again buys
 nothing.
@@ -142,7 +148,8 @@ async def lock_org_dispatch(conn, org_id) -> None:
 
 
 async def count_matching(
-    db, org_id, region: str, nace_prefixes: list[str]
+    db, org_id, region: str, nace_prefixes: list[str],
+    regions: list[str] | None = None,
 ) -> int:
     """How many untouched companies match at all, ignoring the requested
     count.
@@ -158,6 +165,10 @@ async def count_matching(
     if nace_prefixes:
         params.append([f"{p.rstrip('%')}%" for p in nace_prefixes])
         nace_clause = f"and c.nace_code like any(${len(params)})"
+    region_clause = ""
+    if regions:
+        params.append(regions)
+        region_clause = f"and c.region = any(${len(params)})"
     return await db.fetchval(
         f"""select count(*)
             from companies c
@@ -165,6 +176,7 @@ async def count_matching(
               and c.source in ('registeruz_ingest', 'ted_award')
               and c.name !~* 'v likvid|v konkurz'
               {nace_clause}
+              {region_clause}
               and not exists (select 1 from leads l
                               where l.org_id = $1 and l.company_id = c.id)
               and not exists (select 1 from do_not_contact d
@@ -176,6 +188,8 @@ async def count_matching(
 async def select_candidates(
     db, org_id, region: str, nace_prefixes: list[str], count: int,
     signal_weights: dict | None = None,
+    regions: list[str] | None = None,
+    required_signals: list[str] | None = None,
 ) -> list[dict]:
     """Next-best untouched companies for this org, ranked on the evidence the
     Lens is about to score. `db` is any asyncpg executor (pool or connection),
@@ -192,12 +206,23 @@ async def select_candidates(
         patterns = [f"{p.rstrip('%')}%" for p in nace_prefixes]
         params.append(patterns)
         nace_clause = f"and c.nace_code like any(${len(params)})"
+    region_clause = ""
+    if regions:
+        params.append(regions)
+        region_clause = f"and c.region = any(${len(params)})"
     params.append(count)
 
-    # The Lens's signals first, heaviest first; then the generic tail, which
-    # decides only among companies the signals could not separate.
+    # What the *user* asked for outranks what the Lens generally weights: a
+    # prompt that says "weak website" should rank a known-weak site above a
+    # higher-weighted signal it never mentioned. Requested signals are ordered
+    # before the lens's own, and de-duplicated so nothing is ranked twice.
+    requested = _ranking_terms(
+        {k: 1_000 for k in (required_signals or [])}
+    )
+    lens_terms = [t for t in _ranking_terms(signal_weights) if t not in requested]
     order_by = ",\n              ".join([
-        *_ranking_terms(signal_weights),
+        *requested,
+        *lens_terms,
         "(c.website_url is not null) desc",
         "(coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc",
         "(c.website_checked_at is null) desc",
@@ -218,6 +243,7 @@ async def select_candidates(
                 and coalesce((c.raw->>'statement_count')::int, 1) < 2
               )
               {nace_clause}
+              {region_clause}
               and not exists (select 1 from leads l
                               where l.org_id = $1 and l.company_id = c.id)
               and not exists (select 1 from do_not_contact d

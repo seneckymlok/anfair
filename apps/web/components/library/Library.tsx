@@ -34,7 +34,11 @@ import {
   IconSort,
 } from "@/components/icons";
 import { Checkbox } from "@/components/library/Checkbox";
-import { FolderRail, type Folder } from "@/components/library/FolderRail";
+import {
+  FolderRail,
+  type Folder,
+  type FolderEntry,
+} from "@/components/library/FolderRail";
 import { SORT_LABELS, sortLeads, type SortKey } from "@/lib/sort";
 import { TODO_LABELS, compareTodo, todoReason, type TodoReason } from "@/lib/queue";
 import { addLeadsToFolder, type ActionState } from "@/app/actions";
@@ -165,7 +169,11 @@ export function Library({
     return sortLeads(rows, sort);
   }, [leads, filter, query, todos, sort, folderMembership]);
 
-  const selected = visible.find((l) => l.id === selectedId) ?? null;
+  // Resolved against the whole book, not the filtered view: a company opened
+  // from inside an expanded folder — or from a pasted ?lead= link — is often
+  // not in the current list, and looking it up there showed an empty pane.
+  const selected = leads.find((l) => l.id === selectedId) ?? null;
+  // The cursor, however, only moves through what is actually on screen.
   const selectedIndex = visible.findIndex((l) => l.id === selectedId);
 
   const select = useCallback(
@@ -177,6 +185,29 @@ export function Library({
     },
     [params, router],
   );
+
+  /** folder id -> its companies, inverted once from the membership map and
+   * ordered by score so an expanded folder leads with its best. Built over the
+   * whole book, not the filtered view: a folder's contents should not change
+   * because a filter is on elsewhere. */
+  const folderEntries = useMemo(() => {
+    const byId = new Map(leads.map((l) => [l.id, l]));
+    const out = new Map<string, FolderEntry[]>();
+    for (const [leadId, folderIds] of Object.entries(folderMembership)) {
+      const lead = byId.get(leadId);
+      if (!lead) continue;
+      for (const fid of folderIds) {
+        (out.get(fid) ?? out.set(fid, []).get(fid)!).push({
+          id: lead.id,
+          name: lead.company?.name ?? "…",
+          score: lead.priority_score,
+          flagged: lead.priority_flag != null,
+        });
+      }
+    }
+    for (const list of out.values()) list.sort((a, b) => b.score - a.score);
+    return out;
+  }, [leads, folderMembership]);
 
   const allPicked = visible.length > 0 && visible.every((l) => picked.has(l.id));
 
@@ -455,7 +486,10 @@ export function Library({
         <FolderRail
           folders={folders}
           activeId={filter.kind === "folder" ? filter.value : null}
+          entriesFor={(id) => folderEntries.get(id) ?? []}
+          selectedLeadId={selectedId}
           onPick={(id) => setFilter(id ? { kind: "folder", value: id } : { kind: "all" })}
+          onSelectLead={select}
           onDropLeads={dropIntoFolder}
         />
 
