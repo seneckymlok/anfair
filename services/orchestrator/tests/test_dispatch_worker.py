@@ -187,6 +187,10 @@ async def test_dispatch_worker_billing_and_scoring(monkeypatch):
         # No public contract for this stub company, and absence of a signal is
         # never evidence: it simply does not score.
         "recent_award": False,
+        # The stub tech_failure_grade result carries no accessibility_score
+        # (0032 added the evaluator; STUB_RESULTS predates it), so it reads as
+        # no evidence rather than a pass.
+        "ux_failure": False,
     }
     # ad_spend (30, strong) + tech_failure (10, supporting) = 40 against the
     # bar of 60. One strong signal plus a supporting one is exactly the case

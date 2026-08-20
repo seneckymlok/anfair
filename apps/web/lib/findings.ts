@@ -67,11 +67,24 @@ export const SCRAPER_LABELS: Record<string, string> = {
 
 const EUR = new Intl.NumberFormat("sk-SK", { maximumFractionDigits: 0 });
 
+/** Slovak names for the specific Lighthouse audits ux_failure can cite —
+ * short enough to sit in one findings line, concrete enough to survive
+ * Step C's fact-check against extraction_facts. */
+const UX_ISSUE_LABELS: Record<string, string> = {
+  "color-contrast": "slabý farebný kontrast",
+  "link-name": "odkazy bez popisu",
+  "button-name": "tlačidlá bez popisu",
+  "errors-in-console": "chyby v konzole",
+};
+
 export const SIGNAL_LABELS: Record<string, string> = {
   recent_award: "Čerstvá verejná zákazka",
   financial_growth: "Rast tržieb",
   ad_spend: "Aktívne reklamy",
+  no_ad_spend: "Žiadne aktívne reklamy",
   tech_failure: "Technické nedostatky webu",
+  ux_failure: "Slabá použiteľnosť webu",
+  active_and_incorporated: "Aktívna a zapísaná firma",
 };
 
 /** "pred 3 dňami" reads as urgency; a raw date does not. */
@@ -286,6 +299,29 @@ export function deriveFindings(
         label: "Technológie",
         value: stack.join(", "),
         tone: "info",
+      });
+    }
+
+    // ── Použiteľnosť (UX) ──
+    // Same PSI call as the speed score above, different Lighthouse category:
+    // this is measured accessibility, not a visual opinion, and every issue
+    // named here is one a prospect can reproduce in their own browser.
+    if (r.accessibility_score != null) {
+      const score = Number(r.accessibility_score);
+      const issues = (r.ux_issues as { id: string; title: string }[]) ?? [];
+      findings.push({
+        label: "Použiteľnosť",
+        value:
+          issues.length > 0
+            ? `Lighthouse ${score}/100 · ${issues.map((i) => UX_ISSUE_LABELS[i.id] ?? i.id).join(", ")}`
+            : `Lighthouse ${score}/100`,
+        tone: score < 70 ? "hit" : "info",
+        source: company.website_url
+          ? {
+              label: "PageSpeed report",
+              href: `https://pagespeed.web.dev/analysis?url=${encodeURIComponent(company.website_url)}`,
+            }
+          : undefined,
       });
     }
   }

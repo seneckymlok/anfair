@@ -12,6 +12,13 @@ Implements the scoring table in docs/DYNAMIC_LENSES.md exactly:
       copyright year more than 2 years stale. (The doc also lists "tech stack
       fingerprint older than 3 years"; stack entries carry no reliable version
       dates yet, so that clause contributes nothing until they do.)
+  ux_failure (weight 10, added 0032): accessibility score below 70, sourced
+      from the same PSI call as tech_failure. Deliberately supporting rather
+      than strong: it shares tech_failure's literal source (one Lighthouse
+      run), so weighting it as a second independent signal would let one
+      website-quality fact count twice toward the bar. At 10 it sharpens
+      ranking and shows as its own citable finding without ever qualifying a
+      lead alone or paired only with tech_failure (10 + 30/45 always < 60).
 
 score = sum of weights of passed signals; score >= lens.priority_threshold
 sets priority_flag = 'HIGH_PRIORITY_WASTE' (the Lens's flag), else null.
@@ -42,6 +49,7 @@ log = logging.getLogger("anfair.scoring")
 FINANCIAL_FRESHNESS_MONTHS = 24
 GROWTH_THRESHOLD_PCT = 15.0
 LIGHTHOUSE_FAIL_BELOW = 50
+ACCESSIBILITY_FAIL_BELOW = 70
 COPYRIGHT_STALE_YEARS = 2
 
 # Legal forms that pass the shell-company filter. SK registries return the
@@ -106,6 +114,19 @@ def _tech_failure_passed(results: dict[str, dict]) -> bool:
     return False
 
 
+def _ux_failure_passed(results: dict[str, dict]) -> bool:
+    """Accessibility, not performance: a site can load fast and still fail its
+    visitors (unreadable contrast, unlabeled buttons and links, a console full
+    of errors). Reads the same tech_failure_grade result rather than a second
+    scraper -- one PSI call already returns every Lighthouse category
+    requested, and this is a real category from that same run, not a guess."""
+    tech = results.get("tech_failure_grade")
+    if not tech:
+        return False
+    score = tech.get("accessibility_score")
+    return score is not None and score < ACCESSIBILITY_FAIL_BELOW
+
+
 def _active_and_incorporated_passed(results: dict[str, dict]) -> bool:
     """The 'financially real, operating business' floor, decoupled from
     revenue growth so it works identically for SK and CZ: financial_growth
@@ -145,6 +166,7 @@ _SIGNAL_EVALUATORS = {
     "financial_growth": _financial_growth_passed,
     "ad_spend": _ad_spend_passed,
     "tech_failure": _tech_failure_passed,
+    "ux_failure": _ux_failure_passed,
     "recent_award": _recent_award_passed,
     "active_and_incorporated": _active_and_incorporated_passed,
     "no_ad_spend": _no_ad_spend_passed,

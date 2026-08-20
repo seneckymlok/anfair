@@ -249,12 +249,17 @@ async def test_scoring_flags_full_pass_lead():
     )
 
     outcome = await score_lead(lead_id)
+    # ux_failure (0032) reads accessibility_score off the same
+    # tech_failure_grade result; the stub above carries none, so it evaluates
+    # False and contributes nothing — the 100 stands, unchanged from before
+    # 0032, with ux_failure now present in the signals dict as a real (failed)
+    # evaluation rather than absent from it.
     assert outcome == {
         "score": 100,
         "flag": "HIGH_PRIORITY_WASTE",
         "signals": {
             "financial_growth": True, "ad_spend": True,
-            "tech_failure": True, "recent_award": True,
+            "tech_failure": True, "recent_award": True, "ux_failure": False,
         },
     }
 

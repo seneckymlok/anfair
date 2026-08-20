@@ -14,7 +14,7 @@ import {
   type Finding,
   type ScrapeJobRow,
 } from "@/lib/findings";
-import { TIER_LABELS, passedSignals, tierOf } from "@/lib/tiers";
+import { TIER_LABELS, maxScore, passedSignals, tierOf } from "@/lib/tiers";
 
 export type Lead = {
   id: string;
@@ -141,14 +141,14 @@ function ScoreBreakdown({ lead }: { lead: Lead }) {
   const entries = Object.entries(weights).sort((a, b) => b[1] - a[1]);
   if (entries.length === 0) return null;
   const threshold = lead.lens?.priority_threshold;
+  const max = maxScore(lead);
+  const total = max != null ? `${lead.priority_score} zo ${max}` : `${lead.priority_score}`;
   return (
     <div>
       <SectionHeading
         title="Skóre"
         hint={
-          threshold != null
-            ? `${lead.priority_score} zo 100 · latka tejto optiky je ${threshold}`
-            : `${lead.priority_score} zo 100`
+          threshold != null ? `${total} · latka tejto optiky je ${threshold}` : total
         }
       />
       <div className="flex flex-wrap gap-2">

@@ -58,6 +58,15 @@ export function passedSignals(lead: Lead): string[] {
     .sort((a, b) => (weights[b] ?? 0) - (weights[a] ?? 0));
 }
 
+/** The lens's own weights, not a fixed 100 -- 0032 added a supporting signal
+ * that pushed every lens's real ceiling to 110. Reading it from the lens row
+ * is what keeps "X zo N" honest instead of quietly wrong. */
+export function maxScore(lead: Lead): number | null {
+  const weights = lead.lens?.signal_weights;
+  if (!weights) return null;
+  return Object.values(weights).reduce((sum, w) => sum + w, 0);
+}
+
 export function hasContact(lead: Lead): boolean {
   return (lead.contacts ?? []).some((c) => c.kind === "email" || c.kind === "phone");
 }
