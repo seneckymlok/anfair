@@ -6,7 +6,9 @@ worth having. Two of those guesses it then threw away — `industry_keywords` an
 `required_signals` were parsed out of the prompt and read by nothing.
 
 This module decides which of those gaps are worth one question, and answers
-them with the pool rather than with the model. Every option carries the count
+them with the pool rather than with the model. Region is not among them:
+nationwide is the correct default, so it is only ever applied when the prompt
+actually names a place. Every option carries the count
 it would actually match, queried live under the same filters selection uses, so
 a choice can never lead to an empty hunt. That is the same rule the rest of the
 product runs on — never state what you have not verified — applied to the
@@ -290,16 +292,12 @@ async def build_questions(
                 "options": options,
             })
 
-    if "region" not in answered and not regions and not _mentions_region(prompt):
-        options = await _region_options(db, org_id, nace)
-        if len(options) > 1:
-            questions.append({
-                "id": "region",
-                "header": "Región",
-                "question": "V ktorom kraji?",
-                "multi_select": True,
-                "options": options,
-            })
+    # Region is deliberately not asked. The whole country is the right default
+    # — it is the widest, most useful search and the pool is national — so
+    # there is no gap here to close, and "only ask when it matters" means not
+    # making someone answer a question that already has a good answer. Naming a
+    # region or a town in the prompt still narrows it (see _mentions_region),
+    # and the confirm card always states which it understood.
 
     if (
         "signals" not in answered
