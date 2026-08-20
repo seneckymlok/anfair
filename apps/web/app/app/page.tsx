@@ -115,13 +115,18 @@ export default async function Home() {
   // Fixed by fetching the rows that matter *now* by identity rather than by
   // rank: anything with a job in flight, plus everything belonging to the
   // hunts this page is already reporting on.
+  // Capped: these ids travel in the query string, and a backed-up queue (a
+  // worker that died holding hundreds of jobs) would otherwise build a URL
+  // long enough to be rejected outright. The live panel cannot usefully show
+  // more than a screenful anyway.
+  const IN_FLIGHT_CAP = 60;
   const inFlightIds = [
     ...new Set(
       [...(pendingScrapeRows ?? []), ...(pendingDraftRows ?? [])].map(
         (r) => r.lead_id as string,
       ),
     ),
-  ];
+  ].slice(0, IN_FLIGHT_CAP);
   const shownHuntIds = (hunts ?? []).map((h) => h.id as string);
   const [{ data: inFlightLeads }, { data: huntLeads }] = await Promise.all([
     inFlightIds.length
