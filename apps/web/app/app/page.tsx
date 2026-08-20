@@ -4,7 +4,8 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { HuntForm } from "@/components/HuntForm";
-import { LeadRow, type Lead } from "@/components/LeadRow";
+import { type Lead } from "@/components/LeadRow";
+import { LeadBook } from "@/components/LeadBook";
 import type { AwardRow, ContactRow } from "@/lib/findings";
 import {
   ResearchPanel,
@@ -234,6 +235,7 @@ export default async function Home() {
   const results: Lead[] = [];
   const thin: Lead[] = [];
   const qualifiedByHunt = new Map<string, number>();
+  const leadsByHunt = new Map<string, Lead[]>();
 
   for (const raw of (leads ?? []) as unknown as (Lead & {
     lens_id: string | null;
@@ -268,10 +270,19 @@ export default async function Home() {
     } else {
       results.push(lead);
       if (raw.hunt_id) {
-        qualifiedByHunt.set(
-          raw.hunt_id,
-          (qualifiedByHunt.get(raw.hunt_id) ?? 0) + 1,
-        );
+        const forHunt = leadsByHunt.get(raw.hunt_id) ?? [];
+        forHunt.push(lead);
+        leadsByHunt.set(raw.hunt_id, forHunt);
+        // Counted the way hunts.check_and_refill counts it: priority_flag,
+        // set by scoring exactly when the lens threshold is met. Counting
+        // every settled lead here (as this once did) made the progress line
+        // claim a goal the engine did not consider met.
+        if (lead.priority_flag != null) {
+          qualifiedByHunt.set(
+            raw.hunt_id,
+            (qualifiedByHunt.get(raw.hunt_id) ?? 0) + 1,
+          );
+        }
       }
     }
   }
@@ -312,7 +323,29 @@ export default async function Home() {
     lens_name: lensNameById.get(w.lens_id as string) ?? null,
   }));
 
-  const hasLeads = results.length > 0;
+  // The hunt that just finished. The hunts query above already limits itself
+  // to active or recently-updated rows, so anything here in a settled state
+  // finished inside that window — which is exactly when "where did the
+  // companies I just asked for go?" is the question being asked.
+  const finishedHunt = huntRows.find(
+    (h) => h.status === "fulfilled" || h.status === "exhausted",
+  );
+  const freshLeadIds = finishedHunt
+    ? (leadsByHunt.get(finishedHunt.id) ?? []).map((l) => l.id)
+    : [];
+  const freshHunt = finishedHunt
+    ? {
+        requested: finishedHunt.requested_count,
+        qualified: finishedHunt.qualified,
+        tried: finishedHunt.tried_count,
+        status: finishedHunt.status,
+      }
+    : null;
+
+  // Tiering happens in the book now, so the old results/thin split collapses:
+  // both are settled leads, and lib/tiers draws the line the Lens defines.
+  const bookLeads = [...results, ...thin];
+  const hasLeads = bookLeads.length > 0;
 
   // ── Výsledková analytika cez celú knihu leadov ──
   // Only status is read below, and this whole page re-runs every few seconds
@@ -427,46 +460,14 @@ export default async function Home() {
           </section>
         )}
 
-        {/* ── výsledky ── */}
-        {hasLeads && (
-          <section className="mt-14 pb-8">
-            <div className="mb-4 flex items-baseline justify-between px-1">
-              <h2 className="font-serif text-2xl text-ink">Vaše leady</h2>
-              <span className="text-[13px] text-faint">
-                zoradené podľa priority
-              </span>
-            </div>
-            <ul className="space-y-3">
-              {results.map((lead) => (
-                <LeadRow key={lead.id} lead={lead} />
-              ))}
-            </ul>
-          </section>
-        )}
+        {/* ── kniha leadov: filtre, úrovne, posledný prieskum ── */}
+        <LeadBook
+          leads={bookLeads}
+          freshLeadIds={freshLeadIds}
+          freshHunt={freshHunt}
+        />
 
-        {/* ── preskúmané bez zistení ── */}
         <WatchPanel watches={watchCards} />
-
-        {thin.length > 0 && (
-          <section className="mt-6 pb-8">
-            <details className="group">
-              <summary className="cursor-pointer list-none px-1 text-[13px] text-faint hover:text-muted">
-                <span className="group-open:hidden">▸</span>
-                <span className="hidden group-open:inline">▾</span>{" "}
-                Preskúmané bez využiteľných zistení ({thin.length})
-              </summary>
-              <ul className="mt-3 space-y-2 opacity-60">
-                {thin.map((lead) => (
-                  <LeadRow key={lead.id} lead={lead} />
-                ))}
-              </ul>
-              <p className="mt-2 px-1 text-[12px] text-faint">
-                Tieto firmy prešli plným prieskumom, ale nemajú overiteľný web
-                ani finančné výkazy. Kredity za neúspešné kontroly boli vrátené.
-              </p>
-            </details>
-          </section>
-        )}
       </main>
 
       {/* ── tichá pätička ── */}

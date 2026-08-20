@@ -14,6 +14,7 @@ import {
   type Finding,
   type ScrapeJobRow,
 } from "@/lib/findings";
+import { TIER_LABELS, passedSignals, tierOf } from "@/lib/tiers";
 
 export type Lead = {
   id: string;
@@ -272,6 +273,8 @@ export function LeadRow({ lead }: { lead: Lead }) {
   const draftFailed = !writing && lastDraftJob?.status === "failed";
   const isFallback = latestDraft?.model === "template_fallback";
   const flagged = lead.priority_flag != null;
+  const tier = tierOf(lead);
+  const passed = passedSignals(lead);
   const steps = NEXT_STEPS[lead.status] ?? [];
   const daysSinceTouch = Math.floor(
     (Date.now() - +new Date(lead.updated_at)) / 86_400_000,
@@ -349,11 +352,27 @@ export function LeadRow({ lead }: { lead: Lead }) {
           </p>
         </div>
 
-        {flagged && (
-          <span className="hidden shrink-0 rounded-full bg-danger/10 px-3 py-1 text-[12px] font-medium text-danger lg:inline">
-            vysoká priorita
-          </span>
-        )}
+        {/* Why this row is where it is: the tier, and the signals that put it
+            there. Without the second half a score is a number to trust on
+            faith, which is the opposite of what this product sells. */}
+        <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
+          {tier === "qualified" && (
+            <span className="rounded-full bg-lime/15 px-2.5 py-1 text-[11px] font-medium text-lime-strong">
+              {TIER_LABELS.qualified}
+            </span>
+          )}
+          {passed.slice(0, 2).map((key) => (
+            <span
+              key={key}
+              className="rounded-full border border-edge px-2 py-1 text-[11px] text-muted"
+            >
+              {SIGNAL_LABELS[key] ?? key}
+            </span>
+          ))}
+          {passed.length > 2 && (
+            <span className="text-[11px] text-faint">+{passed.length - 2}</span>
+          )}
+        </div>
 
         <div className="flex shrink-0 items-center gap-2">
           {steps.map((s) => (
