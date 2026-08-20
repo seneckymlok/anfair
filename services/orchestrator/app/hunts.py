@@ -48,11 +48,15 @@ async def check_and_refill(lead_id) -> None:
 
     async with pool.acquire() as conn:
         async with conn.transaction():
-            # One refiller at a time per hunt; losers simply skip — the winner
-            # sees the same settled state and acts for everyone.
+            # One refiller at a time per org, not just per hunt: refilling
+            # shares the same candidate pool as every other hunt and as a
+            # fresh /orchestrate call for this org (dispatch.lock_org_dispatch
+            # takes the same lock there), so this must serialize against both,
+            # not only against a second settle of this same hunt. Losers
+            # simply skip — a later settle re-evaluates.
             locked = await conn.fetchval(
                 "select pg_try_advisory_xact_lock(hashtext($1::text))",
-                str(hunt["id"]),
+                str(hunt["org_id"]),
             )
             if not locked:
                 return

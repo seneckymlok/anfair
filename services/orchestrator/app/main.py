@@ -176,7 +176,11 @@ async def orchestrate(
     pool_matches: int | None = None
     hunt_id = None
 
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
+        # Serialized per org: see dispatch.lock_org_dispatch for why this
+        # matters even for a single explicit-targets call (it still races
+        # the worker's hunt-refill loop over the same org's candidate pool).
+        await dispatch.lock_org_dispatch(conn, identity.org_id)
         if not targets:
             # Deterministic, ranked selection: the agent only classified
             # (region, NACE, count); companies come from the registry-fed

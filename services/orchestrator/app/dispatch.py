@@ -18,6 +18,22 @@ from .scrapers import SCRAPERS, URL_SCRAPERS
 log = logging.getLogger("anfair.dispatch")
 
 
+async def lock_org_dispatch(conn, org_id) -> None:
+    """Serialize candidate selection + lead creation for one org.
+
+    select_candidates and the leads insert are two separate statements, not
+    one atomic operation. Without this lock, two dispatches for the same org
+    running close together (a fresh /orchestrate call landing while a hunt's
+    refill is still in flight, or simply two hunts submitted seconds apart)
+    can both select the same next-best companies before either commits its
+    leads. The loser's insert then hits the (org_id, company_id, lens_id)
+    conflict, silently reuses the winner's lead row, and never attaches its
+    own hunt_id to anything — a hunt stuck 'active' forever with a goal it
+    can never be told it met. Blocking (not try-lock) on purpose: a queued
+    request should simply wait its turn, not be dropped."""
+    await conn.execute("select pg_advisory_xact_lock(hashtext($1::text))", str(org_id))
+
+
 async def count_matching(
     db, org_id, region: str, nace_prefixes: list[str]
 ) -> int:
@@ -160,7 +176,13 @@ async def dispatch_targets(
                  (org_id, company_id, lens_id, hunt_id, watch_id, status)
                values ($1, $2, $3, $4, $5, 'new')
                on conflict (org_id, company_id, lens_id) do update
-                 set updated_at = now()
+                 set updated_at = now(),
+                     -- Defense in depth: lock_org_dispatch should make this
+                     -- conflict unreachable, but if a lead already exists
+                     -- without a hunt/watch of its own, let this dispatch
+                     -- claim it rather than orphaning hunt_id/watch_id.
+                     hunt_id = coalesce(leads.hunt_id, excluded.hunt_id),
+                     watch_id = coalesce(leads.watch_id, excluded.watch_id)
                returning id""",
             org_id, company_id, lens["id"], hunt_id, watch_id,
         )
