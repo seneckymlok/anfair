@@ -167,3 +167,43 @@ body {
   .stamp { animation: none; }
   .scanline { animation: none; opacity: 0; }
 }
+
+/* ── scrollbars ──
+   The default macOS overlay scrollbar is a wide light bar drawn *over* the
+   content, and in the library it landed exactly on the score column and clipped
+   it. Two fixes, both needed: style the bar down to something that belongs in a
+   dark interface, and reserve its width with scrollbar-gutter so it never
+   overlaps a row again. Applied to .scroll-y rather than globally, so a long
+   document page keeps the platform scrollbar people expect. */
+.scroll-y {
+  overflow-y: auto;
+  /* Both syntaxes on purpose: Chromium and Firefox honour the standard
+     properties (and Chromium then ignores the ::-webkit rules below), while
+     Safari only understands the pseudo-elements. Neither reserves layout width
+     when the platform draws an overlay scrollbar — measured: offsetWidth minus
+     clientWidth is 0 — so content clearance has to come from padding on the
+     rows, not from scrollbar-gutter. */
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;                        /* Firefox, Chromium */
+  scrollbar-color: var(--border-2) transparent; /* thumb, track */
+}
+.scroll-y::-webkit-scrollbar {
+  width: 10px;
+}
+.scroll-y::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scroll-y::-webkit-scrollbar-thumb {
+  /* Inset via a transparent border so the thumb reads as a slim 4px rail
+     without shrinking the hit area below what a pointer can comfortably grab. */
+  background-color: var(--border-2);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+.scroll-y:hover::-webkit-scrollbar-thumb {
+  background-color: #5b5f66;
+}
+.scroll-y::-webkit-scrollbar-thumb:active {
+  background-color: var(--faint);
+}

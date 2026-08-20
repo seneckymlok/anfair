@@ -108,7 +108,7 @@ export default async function StatusPage() {
       {/* Always polling: this page exists to show a clock that may have
           stopped, and a stale number would defeat it. */}
       <AutoRefresh active intervalMs={20000} />
-      <div className="h-full overflow-y-auto">
+      <div className="scroll-y h-full">
         <div className="mx-auto w-full max-w-3xl px-6 py-8">
         <h1 className="font-serif text-3xl tracking-tight text-ink">
           Stav systému

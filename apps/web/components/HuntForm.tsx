@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { startTransition, useActionState, useEffect, useState } from "react";
 import { proposeTargets, runHunt, type ActionState } from "@/app/actions";
 
 export function HuntForm() {
@@ -74,7 +74,7 @@ export function HuntForm() {
               formNoValidate
               onClick={() => {
                 const fd = new FormData();
-                proposeAction(fd);
+                startTransition(() => proposeAction(fd));
               }}
               disabled={proposing}
               className="t mt-1 rounded-full text-[12px] text-lime-strong hover:text-lime disabled:opacity-40"

@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { startTransition, useActionState, useState } from "react";
 import { draftLead, updateLeadStatus, type ActionState } from "@/app/actions";
 import {
   daysAgoLabel,
@@ -339,7 +339,7 @@ export function LeadRow({ lead }: { lead: Lead }) {
       const fd = new FormData();
       fd.set("lead_id", lead.id);
       fd.set("to_status", "contacted");
-      statusAction(fd);
+      startTransition(() => statusAction(fd));
     }
   }
 

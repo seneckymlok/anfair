@@ -15,7 +15,15 @@
  * re-renders the list from the server.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useActionState,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { SIGNAL_LABELS, STATUS_LABELS } from "@/lib/findings";
 import {
@@ -23,8 +31,13 @@ import {
   IconClose,
   IconFilter,
   IconSearch,
+  IconSort,
 } from "@/components/icons";
+import { Checkbox } from "@/components/library/Checkbox";
+import { FolderRail, type Folder } from "@/components/library/FolderRail";
+import { SORT_LABELS, sortLeads, type SortKey } from "@/lib/sort";
 import { TODO_LABELS, compareTodo, todoReason, type TodoReason } from "@/lib/queue";
+import { addLeadsToFolder, type ActionState } from "@/app/actions";
 import { LeadDetail } from "@/components/library/LeadDetail";
 import { BulkBar } from "@/components/library/BulkBar";
 
@@ -57,9 +70,20 @@ type Filter =
   | { kind: "all" }
   | { kind: "todo" }
   | { kind: "status"; value: string }
-  | { kind: "signal"; value: string };
+  | { kind: "signal"; value: string }
+  | { kind: "folder"; value: string };
 
-export function Library({ leads }: { leads: LibraryLead[] }) {
+export function Library({
+  leads,
+  folders,
+  folderMembership,
+}: {
+  leads: LibraryLead[];
+  folders: Folder[];
+  /** lead id -> folder ids. Passed as a map so filtering by folder and showing
+   * a lead's own folders both read from one source. */
+  folderMembership: Record<string, string[]>;
+}) {
   const router = useRouter();
   const params = useSearchParams();
   const selectedId = params.get("lead");
@@ -73,6 +97,9 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
     initialStatus ? { kind: "status", value: initialStatus } : { kind: "all" },
   );
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<SortKey>("score");
+  const [sortOpen, setSortOpen] = useState(false);
+  const sortRef = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const searchRef = useRef<HTMLInputElement>(null);
   const filterRef = useRef<HTMLDivElement>(null);
@@ -107,10 +134,15 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    let rows = leads.filter((lead) => {
+    const rows = leads.filter((lead) => {
       if (filter.kind === "todo" && !todos.has(lead.id)) return false;
       if (filter.kind === "status" && lead.status !== filter.value) return false;
       if (filter.kind === "signal" && !lead.signals?.[filter.value]) return false;
+      if (
+        filter.kind === "folder" &&
+        !(folderMembership[lead.id] ?? []).includes(filter.value)
+      )
+        return false;
       if (!needle) return true;
       // Notes are searched too: months later "that company the receptionist
       // blocked" is the only handle you still remember.
@@ -120,16 +152,18 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
         (lead.notes ?? "").toLowerCase().includes(needle)
       );
     });
+    // The to-do view has one correct order — most wasted work first — so it
+    // overrides the chosen sort rather than pretending both apply.
     if (filter.kind === "todo") {
-      rows = [...rows].sort((a, b) =>
+      return [...rows].sort((a, b) =>
         compareTodo(
           { reason: todos.get(a.id)!, lead: a as never },
           { reason: todos.get(b.id)!, lead: b as never },
         ),
       );
     }
-    return rows;
-  }, [leads, filter, query, todos]);
+    return sortLeads(rows, sort);
+  }, [leads, filter, query, todos, sort, folderMembership]);
 
   const selected = visible.find((l) => l.id === selectedId) ?? null;
   const selectedIndex = visible.findIndex((l) => l.id === selectedId);
@@ -143,6 +177,33 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
     },
     [params, router],
   );
+
+  const allPicked = visible.length > 0 && visible.every((l) => picked.has(l.id));
+
+  function toggleAll() {
+    setPicked(allPicked ? new Set() : new Set(visible.map((l) => l.id)));
+  }
+
+  /** Dragging a row that is part of a selection drags the whole selection —
+   * anything else would silently ignore the boxes the user just ticked. */
+  function dragPayload(id: string): string[] {
+    return picked.has(id) ? [...picked] : [id];
+  }
+
+  const [pendingDrop, dropAction] = useActionState<ActionState | null, FormData>(
+    addLeadsToFolder,
+    null,
+  );
+
+  function dropIntoFolder(folderId: string, leadIds: string[]) {
+    const fd = new FormData();
+    fd.set("folder_id", folderId);
+    fd.set("lead_ids", leadIds.join(","));
+    // startTransition is required: a useActionState dispatch called outside one
+    // leaves isPending stuck and React logs it as an error.
+    startTransition(() => dropAction(fd));
+    setPicked(new Set());
+  }
 
   function toggle(id: string) {
     setPicked((prev) => {
@@ -198,13 +259,14 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
   }, [visible, selectedIndex, selected, picked.size, select]);
 
   useEffect(() => {
-    if (!filterOpen) return;
+    if (!filterOpen && !sortOpen) return;
     function onDown(e: MouseEvent) {
       if (!filterRef.current?.contains(e.target as Node)) setFilterOpen(false);
+      if (!sortRef.current?.contains(e.target as Node)) setSortOpen(false);
     }
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
-  }, [filterOpen]);
+  }, [filterOpen, sortOpen]);
 
   // Keep the cursor row in view when moving by keyboard.
   useEffect(() => {
@@ -278,7 +340,50 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
             />
           </div>
 
-          <div className="relative ml-auto" ref={filterRef}>
+          <div className="relative ml-auto" ref={sortRef}>
+            <button
+              onClick={() => setSortOpen(!sortOpen)}
+              aria-expanded={sortOpen}
+              aria-haspopup="menu"
+              title={`Zoradené podľa: ${SORT_LABELS[sort]}`}
+              className="t flex items-center gap-1.5 rounded-lg border border-edge px-2 py-1.5 text-[12.5px] text-muted hover:border-edge-2 hover:text-ink"
+            >
+              <IconSort size={14} />
+              <span className="hidden sm:inline">{SORT_LABELS[sort]}</span>
+            </button>
+            {sortOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-20 mt-1.5 w-52 rounded-xl border border-edge-2 bg-surface-2 py-1 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.85)]"
+              >
+                {(Object.keys(SORT_LABELS) as SortKey[]).map((k) => (
+                  <button
+                    key={k}
+                    role="menuitemradio"
+                    aria-checked={sort === k}
+                    onClick={() => {
+                      setSort(k);
+                      setSortOpen(false);
+                    }}
+                    className="t flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-ink hover:bg-surface"
+                  >
+                    <span className="w-3.5 shrink-0 text-lime-strong">
+                      {sort === k && <IconCheck size={14} />}
+                    </span>
+                    {SORT_LABELS[k]}
+                  </button>
+                ))}
+                {filter.kind === "todo" && (
+                  <p className="border-t border-edge px-3 py-2 text-[11.5px] leading-snug text-muted">
+                    „Treba konať" má vlastné poradie — najviac zmarenej práce
+                    najskôr.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="relative" ref={filterRef}>
             <button
               onClick={() => setFilterOpen(!filterOpen)}
               aria-expanded={filterOpen}
@@ -347,9 +452,44 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
           </div>
         </div>
 
+        <FolderRail
+          folders={folders}
+          activeId={filter.kind === "folder" ? filter.value : null}
+          onPick={(id) => setFilter(id ? { kind: "folder", value: id } : { kind: "all" })}
+          onDropLeads={dropIntoFolder}
+        />
+
+        {/* Where you are, how many, and one way to take all of it. Without this
+            the list was a scroll with no header and no sense of extent. */}
+        <div className="flex items-center gap-2 border-b border-edge px-3 py-1.5">
+          <Checkbox
+            checked={allPicked}
+            onChange={toggleAll}
+            label={allPicked ? "Zrušiť výber všetkých" : "Vybrať všetky zobrazené"}
+          />
+          <span className="text-[11.5px] text-muted">
+            {picked.size > 0
+              ? `${picked.size} vybraných`
+              : `${visible.length} ${visible.length === 1 ? "firma" : "firiem"}`}
+          </span>
+          {(filter.kind !== "all" || query) && (
+            <button
+              onClick={() => {
+                setFilter({ kind: "all" });
+                setQuery("");
+              }}
+              className="t ml-auto text-[11.5px] text-muted hover:text-ink"
+            >
+              zrušiť filtre
+            </button>
+          )}
+        </div>
+
         <ul
           ref={listRef}
-          className={`min-h-0 flex-1 overflow-y-auto ${picked.size > 0 ? "pb-24" : ""}`}
+          /* pr-3 keeps the score clear of an overlay scrollbar, which is drawn
+             on top of content and reserves no width of its own. */
+          className={`scroll-y min-h-0 flex-1 pr-3 ${picked.size > 0 ? "pb-24" : ""}`}
         >
           {visible.length === 0 && (
             <li className="px-4 py-12 text-center text-[13px] text-muted">
@@ -365,6 +505,7 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
               checked={picked.has(lead.id)}
               onSelect={() => select(lead.id)}
               onToggle={() => toggle(lead.id)}
+              dragPayload={() => dragPayload(lead.id)}
             />
           ))}
         </ul>
@@ -386,6 +527,7 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
       {picked.size > 0 && (
         <BulkBar
           ids={[...picked]}
+          folders={folders}
           onDone={() => setPicked(new Set())}
         />
       )}
@@ -479,6 +621,7 @@ function LeadListRow({
   checked,
   onSelect,
   onToggle,
+  dragPayload,
 }: {
   lead: LibraryLead;
   todo?: TodoReason;
@@ -486,6 +629,7 @@ function LeadListRow({
   checked: boolean;
   onSelect: () => void;
   onToggle: () => void;
+  dragPayload: () => string[];
 }) {
   // A second line only when there is something to say on it. Reserving one for
   // every row cost 40% of the visible list to repeat the word "nový".
@@ -493,6 +637,15 @@ function LeadListRow({
   return (
     <li
       data-lead={lead.id}
+      draggable
+      onDragStart={(e) => {
+        const ids = dragPayload();
+        // A private type so nothing else on the page accepts this drop, plus
+        // text/plain so dragging out to another app still means something.
+        e.dataTransfer.setData("text/anfair-leads", ids.join(","));
+        e.dataTransfer.setData("text/plain", lead.company?.name ?? "");
+        e.dataTransfer.effectAllowed = "copy";
+      }}
       className={`group border-b border-edge/40 ${
         active ? "bg-surface-2" : "hover:bg-surface/70"
       }`}
@@ -500,14 +653,13 @@ function LeadListRow({
       <div className="flex items-center gap-2 px-3 py-1.5">
         {/* Hidden until hover or use: a column of empty boxes down the whole
             list reads as a form to fill in, not a list to read. */}
-        <input
-          type="checkbox"
+        <Checkbox
           checked={checked}
           onChange={onToggle}
-          aria-label={`Vybrať ${lead.company?.name ?? "firmu"}`}
-          className={`h-3.5 w-3.5 shrink-0 accent-lime ${
-            checked ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100"
-          }`}
+          label={`Vybrať ${lead.company?.name ?? "firmu"}`}
+          className={
+            checked ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+          }
         />
         <button
           onClick={onSelect}

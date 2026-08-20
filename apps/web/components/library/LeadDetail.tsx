@@ -13,7 +13,7 @@
  * writes.
  */
 
-import { useActionState, useEffect, useState } from "react";
+import { startTransition, useActionState, useEffect, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import {
   addLeadNote,
@@ -162,7 +162,7 @@ export function LeadDetail({
       const fd = new FormData();
       fd.set("lead_id", lead.id);
       fd.set("to_status", steps[n - 1].to);
-      statusAction(fd);
+      startTransition(() => statusAction(fd));
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -183,7 +183,7 @@ export function LeadDetail({
     .sort((a, b) => (weights[b] ?? 0) - (weights[a] ?? 0));
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div className="scroll-y min-h-0 flex-1">
       {/* Left-aligned, not centred: the panel already sits in its own column
           beside the list, and centring a 2xl block inside it opened a dead
           200px gutter against the divider that read as a broken layout. */}

@@ -94,3 +94,16 @@ export const IconBolt = (p: IconProps) => (
     <path d="M13 3 5 14h5l-1 7 8-11h-5l1-7Z" />
   </Svg>
 );
+
+export const IconPlus = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 5v14M5 12h14" />
+  </Svg>
+);
+
+export const IconSort = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M7 4v16M7 20l-3-3M7 20l3-3" />
+    <path d="M13 6h7M13 12h5M13 18h3" />
+  </Svg>
+);

@@ -44,7 +44,7 @@ export default async function SettingsPage() {
       userEmail={user.email ?? ""}
       signOut={signOut}
     >
-      <div className="h-full overflow-y-auto">
+      <div className="scroll-y h-full">
         <div className="mx-auto w-full max-w-2xl px-6 py-10">
           <h1 className="text-[20px] font-semibold text-ink">Nastavenia</h1>
 

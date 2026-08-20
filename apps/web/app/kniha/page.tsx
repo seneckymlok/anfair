@@ -98,6 +98,35 @@ export default async function LibraryPage() {
     };
   });
 
+  // Folders and their membership, fetched flat and shaped here: the client
+  // needs counts per folder and folders per lead, and deriving both from one
+  // list of pairs keeps them from disagreeing.
+  const [{ data: folderRows }, { data: itemRows }] = await Promise.all([
+    supabase
+      .from("lead_folders")
+      .select("id, name")
+      .eq("org_id", membership.org_id)
+      .order("position"),
+    supabase
+      .from("lead_folder_items")
+      .select("folder_id, lead_id, lead_folders!inner(org_id)")
+      .eq("lead_folders.org_id", membership.org_id),
+  ]);
+
+  const folderMembership: Record<string, string[]> = {};
+  const counts: Record<string, number> = {};
+  for (const row of itemRows ?? []) {
+    const leadId = row.lead_id as string;
+    const folderId = row.folder_id as string;
+    (folderMembership[leadId] ??= []).push(folderId);
+    counts[folderId] = (counts[folderId] ?? 0) + 1;
+  }
+  const folders = (folderRows ?? []).map((f) => ({
+    id: f.id as string,
+    name: f.name as string,
+    count: counts[f.id as string] ?? 0,
+  }));
+
   return (
     <AppShell
       orgName={orgName}
@@ -105,7 +134,11 @@ export default async function LibraryPage() {
       userEmail={user.email ?? ""}
       signOut={signOut}
     >
-      <Library leads={leads} />
+      <Library
+        leads={leads}
+        folders={folders}
+        folderMembership={folderMembership}
+      />
     </AppShell>
   );
 }

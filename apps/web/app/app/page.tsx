@@ -372,7 +372,7 @@ export default async function Home() {
       userEmail={user.email ?? ""}
       signOut={signOut}
     >
-      <div className="h-full overflow-y-auto">
+      <div className="scroll-y h-full">
         <div className="mx-auto w-full max-w-4xl px-6 pb-16">
         {/* ── otázka ── */}
         <section

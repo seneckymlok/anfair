@@ -531,3 +531,138 @@ export async function bulkUpdateStatus(
         : `Presunutých ${movable.length}.`,
   };
 }
+
+/** Folders are the user's own filing, so these actions do no interpreting:
+ * create what was typed, add exactly what was selected, remove exactly what
+ * was asked. RLS scopes every one of them to the caller's organization. */
+export async function createFolder(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const name = String(formData.get("name") ?? "").trim();
+  if (!name) return { ok: false, message: "Názov je prázdny." };
+  if (name.length > 60) return { ok: false, message: "Názov je príliš dlhý." };
+
+  const supabase = await supabaseServer();
+  const { data: membership } = await supabase
+    .from("organization_members")
+    .select("org_id")
+    .limit(1)
+    .maybeSingle();
+  if (!membership) return { ok: false, message: "Organizácia sa nenašla." };
+
+  // Appended, not sorted in: folders carry a manual order because a person's
+  // filing has its own priority.
+  const { data: last } = await supabase
+    .from("lead_folders")
+    .select("position")
+    .eq("org_id", membership.org_id)
+    .order("position", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const { error } = await supabase.from("lead_folders").insert({
+    org_id: membership.org_id,
+    name,
+    position: (last?.position ?? -1) + 1,
+  });
+  if (error) {
+    if (/duplicate key|unique/i.test(error.message))
+      return { ok: false, message: `Priečinok „${name}" už existuje.` };
+    return { ok: false, message: error.message };
+  }
+
+  revalidatePath("/kniha");
+  return { ok: true, message: `Priečinok „${name}" vytvorený.` };
+}
+
+export async function renameFolder(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const id = String(formData.get("folder_id") ?? "");
+  const name = String(formData.get("name") ?? "").trim();
+  if (!name) return { ok: false, message: "Názov je prázdny." };
+
+  const supabase = await supabaseServer();
+  const { error } = await supabase
+    .from("lead_folders")
+    .update({ name })
+    .eq("id", id);
+  if (error) {
+    if (/duplicate key|unique/i.test(error.message))
+      return { ok: false, message: `Priečinok „${name}" už existuje.` };
+    return { ok: false, message: error.message };
+  }
+  revalidatePath("/kniha");
+  return { ok: true, message: "Premenované." };
+}
+
+/** Deletes the folder, never the leads. The cascade drops the membership rows
+ * only — a company filed in a folder that is later thrown away is still a
+ * company you researched. */
+export async function deleteFolder(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const id = String(formData.get("folder_id") ?? "");
+  const supabase = await supabaseServer();
+  const { error } = await supabase.from("lead_folders").delete().eq("id", id);
+  if (error) return { ok: false, message: error.message };
+  revalidatePath("/kniha");
+  return { ok: true, message: "Priečinok zmazaný. Firmy v ňom zostávajú." };
+}
+
+export async function addLeadsToFolder(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const folderId = String(formData.get("folder_id") ?? "");
+  const ids = String(formData.get("lead_ids") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!folderId || ids.length === 0)
+    return { ok: false, message: "Nič nie je vybrané." };
+
+  const supabase = await supabaseServer();
+  // Idempotent: dropping the same companies onto a folder twice is a natural
+  // thing to do and must not be an error.
+  const { error } = await supabase
+    .from("lead_folder_items")
+    .upsert(
+      ids.map((lead_id) => ({ folder_id: folderId, lead_id })),
+      { onConflict: "folder_id,lead_id", ignoreDuplicates: true },
+    );
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/kniha");
+  return {
+    ok: true,
+    message: ids.length === 1 ? "Pridané do priečinka." : `Pridaných ${ids.length}.`,
+  };
+}
+
+export async function removeLeadsFromFolder(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const folderId = String(formData.get("folder_id") ?? "");
+  const ids = String(formData.get("lead_ids") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!folderId || ids.length === 0)
+    return { ok: false, message: "Nič nie je vybrané." };
+
+  const supabase = await supabaseServer();
+  const { error } = await supabase
+    .from("lead_folder_items")
+    .delete()
+    .eq("folder_id", folderId)
+    .in("lead_id", ids);
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/kniha");
+  return { ok: true, message: "Odobrané z priečinka." };
+}

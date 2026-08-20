@@ -11,6 +11,8 @@
 
 import { useActionState, useEffect } from "react";
 import { bulkUpdateStatus, type ActionState } from "@/app/actions";
+import { AddToFolderMenu, type Folder } from "@/components/library/FolderRail";
+import { IconClose } from "@/components/icons";
 
 const BULK_TARGETS = [
   { to: "contacted", label: "Oslovený" },
@@ -20,7 +22,15 @@ const BULK_TARGETS = [
   { to: "do_not_contact", label: "Nekontaktovať" },
 ];
 
-export function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
+export function BulkBar({
+  ids,
+  folders,
+  onDone,
+}: {
+  ids: string[];
+  folders: Folder[];
+  onDone: () => void;
+}) {
   const [state, action, pending] = useActionState<ActionState | null, FormData>(
     bulkUpdateStatus,
     null,
@@ -34,11 +44,14 @@ export function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) 
     <div
       role="region"
       aria-label="Hromadná akcia"
-      className="fixed bottom-5 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-full border border-edge-2 bg-surface-2 px-4 py-2.5 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.8)]"
+      className="fixed bottom-5 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border border-edge-2 bg-surface-2 px-3.5 py-2 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.8)]"
     >
       <span className="text-[12.5px] font-medium text-ink">
         {ids.length} vybraných
       </span>
+      <span className="mx-1 h-4 w-px bg-edge" aria-hidden />
+      {/* The keyboard- and touch-reachable half of drag-and-drop. */}
+      <AddToFolderMenu folders={folders} ids={ids} onDone={onDone} />
       <span className="mx-1 h-4 w-px bg-edge" aria-hidden />
       {BULK_TARGETS.map((t) => (
         <form key={t.to} action={action}>
@@ -52,11 +65,14 @@ export function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) 
           </button>
         </form>
       ))}
+      {/* An icon, not the word: with six actions plus a count, the label was
+          what pushed the bar onto a second line. */}
       <button
         onClick={onDone}
-        className="t ml-1 rounded-full px-2 py-1 text-[12px] text-muted hover:text-ink"
+        aria-label="Zrušiť výber"
+        className="t ml-0.5 rounded-full p-1 text-muted hover:text-ink"
       >
-        Zrušiť
+        <IconClose size={14} />
       </button>
       {state && !state.ok && (
         <p className="w-full text-[12px] text-danger" role="alert">
