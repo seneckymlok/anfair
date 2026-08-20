@@ -108,14 +108,50 @@ function StepButton({
   );
 }
 
+/** One heading style for every block in the expanded panel. Without it each
+ * section invented its own and the panel read as a stack of similar lists
+ * rather than an ordered argument: why it scored, who to write to, what we
+ * actually found, and the letter itself. */
+function SectionHeading({
+  title,
+  hint,
+  aside,
+}: {
+  title: string;
+  hint?: string;
+  aside?: React.ReactNode;
+}) {
+  return (
+    <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <div className="min-w-0">
+        <h3 className="text-[12px] font-medium uppercase tracking-wide text-faint">
+          {title}
+        </h3>
+        {hint && <p className="mt-1 text-[12px] text-faint/80">{hint}</p>}
+      </div>
+      {aside}
+    </div>
+  );
+}
+
 /** Skóre rozložené na signály: každý riadok = signál, váha, verdikt. */
 function ScoreBreakdown({ lead }: { lead: Lead }) {
   const weights = lead.lens?.signal_weights ?? {};
   const signals = lead.signals ?? {};
-  const entries = Object.entries(weights);
+  const entries = Object.entries(weights).sort((a, b) => b[1] - a[1]);
   if (entries.length === 0) return null;
+  const threshold = lead.lens?.priority_threshold;
   return (
-    <div className="flex flex-wrap gap-2">
+    <div>
+      <SectionHeading
+        title="Skóre"
+        hint={
+          threshold != null
+            ? `${lead.priority_score} zo 100 · latka tejto optiky je ${threshold}`
+            : `${lead.priority_score} zo 100`
+        }
+      />
+      <div className="flex flex-wrap gap-2">
       {entries.map(([signal, weight]) => {
         const passed = signals[signal] === true;
         return (
@@ -134,6 +170,7 @@ function ScoreBreakdown({ lead }: { lead: Lead }) {
           </span>
         );
       })}
+      </div>
     </div>
   );
 }
@@ -153,32 +190,44 @@ function Contacts({ contacts }: { contacts: ContactRow[] }) {
   const ordered = [...contacts].sort(
     (a, b) => CONTACT_ORDER[a.kind] - CONTACT_ORDER[b.kind],
   );
+  const KIND_LABEL = { person: "Štatutár", email: "E-mail", phone: "Telefón" };
   return (
     <div>
-      <h3 className="mb-3 text-[12px] font-medium uppercase tracking-wide text-faint">
-        Kontakt
-      </h3>
-      <ul className="space-y-1.5">
+      <SectionHeading title="Kontakt" hint="Komu list pôjde." />
+      <ul className="divide-y divide-edge/60 rounded-xl border border-edge bg-bg/40">
         {ordered.map((c) => (
-          <li key={`${c.kind}-${c.value}`} className="flex items-baseline gap-3 text-[13px]">
-            <span className="w-24 shrink-0 text-faint">
-              {c.kind === "person" ? "Štatutár" : c.kind === "email" ? "E-mail" : "Telefón"}
+          <li
+            key={`${c.kind}-${c.value}`}
+            /* Grid, not a flex line: the old version pushed provenance out
+               with ml-auto, so no two rows agreed on where a column began. */
+            className="grid grid-cols-[5.5rem_minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]"
+          >
+            <span className="text-faint">{KIND_LABEL[c.kind]}</span>
+            <span className="min-w-0">
+              {c.kind === "email" ? (
+                <a
+                  href={`mailto:${c.value}`}
+                  className="t break-all text-ink hover:text-lime-strong"
+                >
+                  {c.value}
+                </a>
+              ) : c.kind === "phone" ? (
+                <a
+                  href={`tel:${c.value}`}
+                  className="t text-ink hover:text-lime-strong"
+                >
+                  {c.value}
+                </a>
+              ) : (
+                <span className="text-ink">{c.value}</span>
+              )}
+              {c.role && (
+                <span className="ml-2 text-[12px] text-faint">{c.role}</span>
+              )}
             </span>
-            {c.kind === "email" ? (
-              <a href={`mailto:${c.value}`} className="t text-ink hover:text-lime-strong">
-                {c.value}
-              </a>
-            ) : c.kind === "phone" ? (
-              <a href={`tel:${c.value}`} className="t text-ink hover:text-lime-strong">
-                {c.value}
-              </a>
-            ) : (
-              <span className="text-ink">{c.value}</span>
-            )}
-            {c.role && <span className="text-[12px] text-faint">{c.role}</span>}
             {/* Where it came from, because a name from the register and an
                 address off a footer are not equally certain. */}
-            <span className="ml-auto shrink-0 text-[11.5px] text-faint">
+            <span className="text-[11.5px] text-faint">
               {c.source_kind === "rpo" ? "register" : "web"}
             </span>
           </li>
@@ -206,29 +255,28 @@ function Dossier({ lead }: { lead: Lead }) {
   }
   return (
     <div>
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-[12px] font-medium uppercase tracking-wide text-faint">
-          Zistenia
-        </h3>
-        <a
-          href={`https://finstat.sk/${lead.companies.ico}`}
-          target="_blank"
-          rel="noreferrer"
-          className="t text-[12px] text-faint hover:text-ink"
-        >
-          FinStat profil ↗
-        </a>
-      </div>
+      <SectionHeading
+        title="Zistenia"
+        hint="Každý fakt s vlastným zdrojom. Nič odvodené, nič doplnené."
+        aside={
+          <a
+            href={`https://finstat.sk/${lead.companies.ico}`}
+            target="_blank"
+            rel="noreferrer"
+            className="t shrink-0 text-[12px] text-faint hover:text-ink"
+          >
+            FinStat profil ↗
+          </a>
+        }
+      />
       <ul className="divide-y divide-edge/60 rounded-xl border border-edge bg-bg/40">
         {findings.map((f, i) => (
           <li
             key={i}
-            className="flex items-baseline gap-3 px-4 py-2.5 text-[13px]"
+            className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-[13px]"
           >
-            <span className="w-40 shrink-0 text-faint">{f.label}</span>
-            <span className={`min-w-0 flex-1 ${TONE_STYLE[f.tone]}`}>
-              {f.value}
-            </span>
+            <span className="text-faint">{f.label}</span>
+            <span className={`min-w-0 ${TONE_STYLE[f.tone]}`}>{f.value}</span>
             {f.source && (
               <a
                 href={f.source.href}
@@ -298,83 +346,108 @@ export function LeadRow({ lead }: { lead: Lead }) {
 
   return (
     <li className="t rise rounded-2xl border border-edge bg-surface hover:border-edge-2">
-      <div className="flex items-center gap-5 px-5 py-4">
-        <div className="w-12 shrink-0 text-center">
-          <p
-            className={`text-[26px] font-semibold tabular-nums leading-none ${
-              flagged ? "text-lime-strong" : "text-muted"
-            }`}
-          >
-            {lead.priority_score}
-          </p>
-          <p className="mt-1 text-[10px] uppercase tracking-wide text-faint">
-            skóre
-          </p>
-        </div>
+      {/* ── collapsed row ──
+          Two blocks in one wrapping flex: identity (score + who and why) and
+          actions. Identity carries `basis` so it keeps a usable width and the
+          actions wrap onto their own line when the row runs out of room —
+          without that, Slovak button labels ("Označiť ako oslovený") and the
+          signal chips are both shrink-0 and the company name is what gets
+          crushed, down to a single letter. */}
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-3 px-5 py-4">
+        <div className="flex min-w-0 flex-1 basis-[20rem] items-start gap-4">
+          <div className="w-12 shrink-0 pt-0.5 text-center">
+            <p
+              className={`text-[26px] font-semibold tabular-nums leading-none ${
+                flagged ? "text-lime-strong" : "text-muted"
+              }`}
+            >
+              {lead.priority_score}
+            </p>
+            <p className="mt-1 text-[10px] uppercase tracking-wide text-faint">
+              skóre
+            </p>
+          </div>
 
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[15px] font-semibold">
-            {lead.companies?.name ?? "…"}
-          </p>
-          {/* The reason to write today, visible without opening anything.
-              Every other line on this card was equally true last month. */}
-          {lead.award && (
-            <p className="mt-1 flex items-baseline gap-2 text-[13px]">
-              <span className="shrink-0 rounded-full bg-lime/15 px-2 py-0.5 text-[11px] font-medium text-lime-strong">
-                {daysAgoLabel(lead.award.publication_date)}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <p
+                className="min-w-0 break-words text-[15px] font-semibold leading-snug"
+                title={lead.companies?.name ?? undefined}
+              >
+                {lead.companies?.name ?? "…"}
+              </p>
+              {tier === "qualified" && (
+                <span className="shrink-0 rounded-full bg-lime/15 px-2 py-0.5 text-[11px] font-medium text-lime-strong">
+                  {TIER_LABELS.qualified}
+                </span>
+              )}
+            </div>
+
+            {/* The reason to write today, visible without opening anything.
+                Every other line on this card was equally true last month. */}
+            {lead.award && (
+              /* One flowing sentence rather than flex items: as a flex row the
+                 "+N ďalšia" tail wrapped onto a line of its own and read as a
+                 stray fragment instead of the end of the clause. */
+              <p className="mt-1.5 text-[13px] leading-relaxed">
+                <span className="mr-2 inline-block rounded-full bg-lime/15 px-2 py-0.5 align-[1px] text-[11px] font-medium text-lime-strong">
+                  {daysAgoLabel(lead.award.publication_date)}
+                </span>
+                <span className="text-ink/85">
+                  vyhrala {formatAward(lead.award)}
+                </span>
+                {(lead.award.total ?? 1) > 1 && (
+                  <span className="ml-1.5 text-[12px] text-faint">
+                    +{(lead.award.total ?? 1) - 1} ďalšia
+                  </span>
+                )}
+              </p>
+            )}
+
+            {lead.from_watch && (
+              <p className="mt-1 text-[12px] text-faint">
+                <span className="text-lime-strong">◈ zo stráže</span>{" "}
+                {lead.from_watch}
+              </p>
+            )}
+
+            <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-[13px] text-faint">
+              <span>IČO {lead.companies?.ico}</span>
+              <span aria-hidden>·</span>
+              <span className={STATUS_TONE[lead.status] ?? "text-muted"}>
+                {STATUS_LABELS[lead.status] ?? lead.status}
               </span>
-              <span className="truncate text-ink/85">
-                vyhrala {formatAward(lead.award)}
-              </span>
-              {(lead.award.total ?? 1) > 1 && (
-                <span className="shrink-0 text-[12px] text-faint">
-                  +{(lead.award.total ?? 1) - 1} ďalšia
+              {needsFollowUp && (
+                <span className="text-lime-strong">
+                  · pripomenúť sa? ({daysSinceTouch} d bez odpovede)
                 </span>
               )}
             </p>
-          )}
-          {lead.from_watch && (
-            <p className="mt-1 truncate text-[12px] text-faint">
-              <span className="text-lime-strong">◈ zo stráže</span>{" "}
-              {lead.from_watch}
-            </p>
-          )}
-          <p className="mt-0.5 text-[13px] text-faint">
-            IČO {lead.companies?.ico} ·{" "}
-            <span className={STATUS_TONE[lead.status] ?? "text-muted"}>
-              {STATUS_LABELS[lead.status] ?? lead.status}
-            </span>
-            {needsFollowUp && (
-              <span className="ml-2 text-lime-strong">
-                · pripomenúť sa? ({daysSinceTouch} d bez odpovede)
-              </span>
+
+            {/* Which signals fired, so the score is legible without opening
+                the row. Names only here; the weights that add up to it are in
+                the breakdown below. */}
+            {passed.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {passed.slice(0, 3).map((key) => (
+                  <span
+                    key={key}
+                    className="rounded-full border border-edge px-2 py-0.5 text-[11px] text-muted"
+                  >
+                    {SIGNAL_LABELS[key] ?? key}
+                  </span>
+                ))}
+                {passed.length > 3 && (
+                  <span className="self-center text-[11px] text-faint">
+                    +{passed.length - 3}
+                  </span>
+                )}
+              </div>
             )}
-          </p>
+          </div>
         </div>
 
-        {/* Why this row is where it is: the tier, and the signals that put it
-            there. Without the second half a score is a number to trust on
-            faith, which is the opposite of what this product sells. */}
-        <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
-          {tier === "qualified" && (
-            <span className="rounded-full bg-lime/15 px-2.5 py-1 text-[11px] font-medium text-lime-strong">
-              {TIER_LABELS.qualified}
-            </span>
-          )}
-          {passed.slice(0, 2).map((key) => (
-            <span
-              key={key}
-              className="rounded-full border border-edge px-2 py-1 text-[11px] text-muted"
-            >
-              {SIGNAL_LABELS[key] ?? key}
-            </span>
-          ))}
-          {passed.length > 2 && (
-            <span className="text-[11px] text-faint">+{passed.length - 2}</span>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
           {steps.map((s) => (
             <StepButton key={s.to} leadId={lead.id} to={s.to} label={s.label} />
           ))}
@@ -399,7 +472,7 @@ export function LeadRow({ lead }: { lead: Lead }) {
           <button
             onClick={() => setOpen(!open)}
             aria-expanded={open}
-            className="t text-[13px] text-faint hover:text-ink"
+            className="t rounded-full px-2 py-1.5 text-[13px] text-faint hover:text-ink"
           >
             {open ? "skryť" : "detail"}
           </button>
@@ -418,15 +491,16 @@ export function LeadRow({ lead }: { lead: Lead }) {
       )}
 
       {open && (
-        <div className="rise space-y-5 border-t border-edge px-5 py-5">
+        <div className="rise space-y-6 border-t border-edge px-5 py-5">
           <ScoreBreakdown lead={lead} />
           <Contacts contacts={lead.contacts ?? []} />
-        <Dossier lead={lead} />
+          <Dossier lead={lead} />
 
           <div>
-            <h3 className="mb-3 text-[12px] font-medium uppercase tracking-wide text-faint">
-              Návrh listu
-            </h3>
+            <SectionHeading
+              title="Návrh listu"
+              hint="Zložený výhradne zo zistení vyššie."
+            />
             {writing ? (
               <p className="flex items-center gap-2 text-[13px] text-muted">
                 <span className="inline-block h-3 w-3 animate-spin rounded-full border border-edge-2 border-t-lime" />
@@ -456,7 +530,7 @@ export function LeadRow({ lead }: { lead: Lead }) {
                     {copied ? "Skopírované ✓" : "Kopírovať a označiť ako oslovený"}
                   </button>
                 </div>
-                <pre className="max-w-2xl whitespace-pre-wrap font-sans text-[14px] leading-relaxed text-ink/90">
+                <pre className="max-w-2xl whitespace-pre-wrap rounded-xl border border-edge bg-bg/40 px-4 py-3.5 font-sans text-[14px] leading-relaxed text-ink/90">
                   {latestDraft.draft_text}
                 </pre>
               </>

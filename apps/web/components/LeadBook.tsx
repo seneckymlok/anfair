@@ -111,7 +111,9 @@ export function LeadBook({
       </div>
 
       {/* ── filtre ── */}
-      <div className="sticky top-0 z-10 -mx-1 mb-5 flex flex-wrap items-center gap-1.5 border-b border-edge bg-bg/85 px-1 py-2.5 backdrop-blur">
+      {/* Opaque, not translucent: pinned over a scrolling row, a see-through
+          bar let company names ghost through it and read as a rendering bug. */}
+      <div className="sticky top-0 z-10 -mx-1 mb-5 flex flex-wrap items-center gap-1.5 border-b border-edge bg-bg px-1 py-2.5">
         <Chip
           label="všetko"
           count={leads.length}
