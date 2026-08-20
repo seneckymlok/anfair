@@ -17,6 +17,15 @@ import { isThin, pendingJobs } from "@/lib/findings";
 
 export const dynamic = "force-dynamic";
 
+/** Every lead fetch on this page must return the same shape, because rows from
+ * the ranked window and rows pulled in by identity below are merged into one
+ * list before rendering. */
+const LEAD_SELECT = `id, status, priority_score, priority_flag, signals, lens_id, hunt_id, watch_id, created_at, updated_at,
+   companies(id, name, ico, country, website_url, website_verification),
+   scrape_jobs(scraper_key, status, result, finished_at),
+   draft_jobs(status, error, created_at),
+   drafts(id, draft_text, model, attempt_number, created_at)`;
+
 export default async function Home() {
   const supabase = await supabaseServer();
 
@@ -41,11 +50,13 @@ export default async function Home() {
   const AWARD_WINDOW_DAYS = 180;
   const [
     { data: wallet },
-    { data: leads },
+    { data: rankedLeads },
     { data: lenses },
     { data: hunts },
     { data: plans },
     { data: watchRows },
+    { data: pendingScrapeRows },
+    { data: pendingDraftRows },
   ] = await Promise.all([
     supabase
       .from("internal_wallets")
@@ -54,13 +65,7 @@ export default async function Home() {
       .maybeSingle(),
     supabase
       .from("leads")
-      .select(
-        `id, status, priority_score, priority_flag, signals, lens_id, hunt_id, watch_id, created_at, updated_at,
-         companies(id, name, ico, country, website_url, website_verification),
-         scrape_jobs(scraper_key, status, result, finished_at),
-         draft_jobs(status, error, created_at),
-         drafts(id, draft_text, model, attempt_number, created_at)`,
-      )
+      .select(LEAD_SELECT)
       .eq("org_id", membership.org_id)
       .order("priority_score", { ascending: false })
       .order("created_at", { ascending: false })
@@ -84,7 +89,63 @@ export default async function Home() {
       )
       .eq("org_id", membership.org_id)
       .order("created_at", { ascending: false }),
+    // Which leads are still moving. Asked of the job tables rather than of the
+    // leads themselves: a lead's own row carries nothing that says "busy".
+    supabase
+      .from("scrape_jobs")
+      .select("lead_id")
+      .eq("org_id", membership.org_id)
+      .in("status", ["queued", "running"])
+      .limit(1000),
+    supabase
+      .from("draft_jobs")
+      .select("lead_id")
+      .eq("org_id", membership.org_id)
+      .in("status", ["queued", "running"])
+      .limit(1000),
   ]);
+
+  // ── Rank hides the present ──
+  // The query above is ordered by priority_score, and a lead under research
+  // has no score yet: scoring only runs once its jobs settle. So the moment an
+  // org has ~50 scored leads, every brand-new lead sorts below the cut and is
+  // absent from the page while it is the only thing actually happening — the
+  // live research panel renders empty and the company seems to appear out of
+  // nowhere, already finished, whenever its score lifts it into the window.
+  // Fixed by fetching the rows that matter *now* by identity rather than by
+  // rank: anything with a job in flight, plus everything belonging to the
+  // hunts this page is already reporting on.
+  const inFlightIds = [
+    ...new Set(
+      [...(pendingScrapeRows ?? []), ...(pendingDraftRows ?? [])].map(
+        (r) => r.lead_id as string,
+      ),
+    ),
+  ];
+  const shownHuntIds = (hunts ?? []).map((h) => h.id as string);
+  const [{ data: inFlightLeads }, { data: huntLeads }] = await Promise.all([
+    inFlightIds.length
+      ? supabase.from("leads").select(LEAD_SELECT).in("id", inFlightIds)
+      : { data: [] },
+    shownHuntIds.length
+      ? supabase
+          .from("leads")
+          .select(LEAD_SELECT)
+          .eq("org_id", membership.org_id)
+          .in("hunt_id", shownHuntIds)
+          .order("created_at", { ascending: false })
+          .limit(100)
+      : { data: [] },
+  ]);
+
+  const leads = [...(rankedLeads ?? [])];
+  const seenLeadIds = new Set(leads.map((l) => l.id as string));
+  for (const extra of [...(inFlightLeads ?? []), ...(huntLeads ?? [])]) {
+    if (!seenLeadIds.has(extra.id as string)) {
+      seenLeadIds.add(extra.id as string);
+      leads.push(extra);
+    }
+  }
 
   const balance = wallet?.balance_credits ?? 0;
   // Awards are keyed on (country, ico) rather than lead_id, so they cannot be
@@ -210,6 +271,15 @@ export default async function Home() {
     }
   }
 
+  // The merged list arrived from two differently-ordered queries, so the order
+  // the UI promises ("zoradené podľa priority") has to be restored here rather
+  // than inherited from the ranked query alone.
+  const byPriority = (a: Lead, b: Lead) =>
+    b.priority_score - a.priority_score ||
+    +new Date(b.created_at) - +new Date(a.created_at);
+  results.sort(byPriority);
+  thin.sort(byPriority);
+
   // Anything still moving in the worker keeps the page polling: research in
   // flight, a hunt still refilling, or a letter being written.
   const drafting = ((leads ?? []) as unknown as Lead[]).some((l) =>
@@ -240,9 +310,12 @@ export default async function Home() {
   const hasLeads = results.length > 0;
 
   // ── Výsledková analytika cez celú knihu leadov ──
+  // Only status is read below, and this whole page re-runs every few seconds
+  // while research is live — pulling the signals jsonb for a thousand rows on
+  // every one of those polls was paying to ship a column nothing reads.
   const { data: book } = await supabase
     .from("leads")
-    .select("status, signals")
+    .select("status")
     .eq("org_id", membership.org_id)
     .limit(1000);
   const counts: Record<string, number> = {};
