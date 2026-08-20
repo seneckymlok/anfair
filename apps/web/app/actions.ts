@@ -398,3 +398,136 @@ export async function deleteWatch(
   revalidatePath("/app");
   return { ok: true, message: "Stráž zmazaná. Leady, ktoré priniesla, zostávajú." };
 }
+
+/** The pinned note: overwritable by design. The durable record of what was
+ * known when lives in lead_events, so editing this cannot rewrite history. */
+export async function savePinnedNote(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const leadId = String(formData.get("lead_id") ?? "");
+  // Empty clears the pin rather than storing an empty string, so the UI can
+  // treat "no pinned note" as one condition instead of two.
+  const note = String(formData.get("note") ?? "").trim() || null;
+
+  const supabase = await supabaseServer();
+  const { error } = await supabase
+    .from("leads")
+    .update({ notes: note, updated_at: new Date().toISOString() })
+    .eq("id", leadId);
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/kniha");
+  return { ok: true, message: note ? "Poznámka pripnutá." : "Poznámka odopnutá." };
+}
+
+/** A note with no status change — "called, they said try again in a month" is
+ * a fact about a lead whose stage did not move. 0033 made to_status nullable
+ * precisely so this no longer has to pretend to be a transition. */
+export async function addLeadNote(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const leadId = String(formData.get("lead_id") ?? "");
+  const note = String(formData.get("note") ?? "").trim();
+  if (!note) return { ok: false, message: "Poznámka je prázdna." };
+
+  const supabase = await supabaseServer();
+  const { data: lead } = await supabase
+    .from("leads")
+    .select("id, org_id")
+    .eq("id", leadId)
+    .maybeSingle();
+  if (!lead) return { ok: false, message: "Lead sa nenašiel." };
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const { error } = await supabase.from("lead_events").insert({
+    lead_id: leadId,
+    org_id: lead.org_id,
+    actor_user_id: user?.id,
+    to_status: null,
+    note,
+  });
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/kniha");
+  return { ok: true, message: "Poznámka pridaná." };
+}
+
+/** Label many leads at once. Each lead is validated against the same
+ * transition graph as a single move — a bulk action is a convenience, never a
+ * way around the rules — and leads whose current stage forbids the move are
+ * reported back rather than silently skipped. */
+export async function bulkUpdateStatus(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const ids = String(formData.get("lead_ids") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const toStatus = String(formData.get("to_status") ?? "");
+  const note = String(formData.get("note") ?? "").trim() || null;
+  if (ids.length === 0) return { ok: false, message: "Nič nie je vybrané." };
+
+  const supabase = await supabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const { data: leads } = await supabase
+    .from("leads")
+    .select("id, org_id, company_id, status")
+    .in("id", ids);
+  if (!leads?.length) return { ok: false, message: "Leady sa nenašli." };
+
+  const movable = leads.filter((l) =>
+    LEAD_TRANSITIONS[l.status]?.includes(toStatus),
+  );
+  if (movable.length === 0)
+    return {
+      ok: false,
+      message: `Ani jeden z vybraných leadov sa nedá presunúť na „${toStatus}“.`,
+    };
+
+  const { error } = await supabase
+    .from("leads")
+    .update({ status: toStatus, updated_at: new Date().toISOString() })
+    .in(
+      "id",
+      movable.map((l) => l.id),
+    );
+  if (error) return { ok: false, message: error.message };
+
+  await supabase.from("lead_events").insert(
+    movable.map((l) => ({
+      lead_id: l.id,
+      org_id: l.org_id,
+      actor_user_id: user?.id,
+      from_status: l.status,
+      to_status: toStatus,
+      note,
+    })),
+  );
+
+  if (toStatus === "do_not_contact") {
+    await supabase.from("do_not_contact").insert(
+      movable.map((l) => ({
+        org_id: l.org_id,
+        company_id: l.company_id,
+        reason: note ?? "bulk marked from library",
+      })),
+    );
+  }
+
+  revalidatePath("/kniha");
+  const skipped = leads.length - movable.length;
+  return {
+    ok: true,
+    message:
+      skipped > 0
+        ? `Presunutých ${movable.length}, ${skipped} preskočených (ich stav to nedovoľuje).`
+        : `Presunutých ${movable.length}.`,
+  };
+}

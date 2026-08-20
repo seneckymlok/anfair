@@ -5,7 +5,7 @@ import { signOut } from "@/app/actions";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { HuntForm } from "@/components/HuntForm";
 import { type Lead } from "@/components/LeadRow";
-import { LeadBook } from "@/components/LeadBook";
+import { HuntResults } from "@/components/HuntResults";
 import type { AwardRow, ContactRow } from "@/lib/findings";
 import {
   ResearchPanel,
@@ -54,7 +54,6 @@ export default async function Home() {
     { data: rankedLeads },
     { data: lenses },
     { data: hunts },
-    { data: plans },
     { data: watchRows },
     { data: pendingScrapeRows },
     { data: pendingDraftRows },
@@ -79,10 +78,6 @@ export default async function Home() {
       .or(`status.eq.active,updated_at.gte.${recentIso}`)
       .order("created_at", { ascending: false })
       .limit(5),
-    supabase
-      .from("subscription_plans")
-      .select("name, monthly_credits, price_eur_month")
-      .order("price_eur_month"),
     supabase
       .from("watches")
       .select(
@@ -364,7 +359,6 @@ export default async function Home() {
   }
   const touched = [...TOUCHED].reduce((n, s) => n + (counts[s] ?? 0), 0);
   const replies = [...REPLIED].reduce((n, s) => n + (counts[s] ?? 0), 0);
-  const showAnalytics = touched > 0;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -374,14 +368,17 @@ export default async function Home() {
         <div className="flex items-center gap-5 text-sm">
           <span className="hidden text-faint sm:inline">{orgName}</span>
           <Link
-            href="/stav"
-            className="t text-[13px] text-faint hover:text-ink"
+            href="/kniha"
+            className="t text-[13px] font-medium text-muted hover:text-ink"
           >
+            Knižnica
+          </Link>
+          <Link href="/stav" className="t text-[13px] text-muted hover:text-ink">
             Stav
           </Link>
           <Link
             href="/nastavenia"
-            className="t text-[13px] text-faint hover:text-ink"
+            className="t text-[13px] text-muted hover:text-ink"
           >
             Podpis
             {senderMissing && (
@@ -413,9 +410,6 @@ export default async function Home() {
             <Logo size={40} />
             Koho dnes hľadáme?
           </h1>
-          <p className="mt-4 text-[15px] text-muted">
-            Overené fakty z oficiálnych registrov. Nič vymyslené.
-          </p>
           <HuntForm />
         </section>
 
@@ -431,56 +425,72 @@ export default async function Home() {
         <ResearchPanel leads={researching} hunts={huntRows} />
 
         {/* ── výsledková tabuľa ── */}
-        {showAnalytics && (
-          <section className="mx-auto mt-16 flex max-w-2xl flex-wrap items-baseline justify-center gap-x-8 gap-y-2 text-[13px] text-muted">
-            <span>
-              <span className="text-[17px] font-semibold text-ink">
-                {(book ?? []).length}
-              </span>{" "}
-              leadov
-            </span>
-            <span>
-              <span className="text-[17px] font-semibold text-ink">
-                {touched}
-              </span>{" "}
-              oslovených
-            </span>
-            <span>
-              <span className="text-[17px] font-semibold text-lime-strong">
-                {touched ? Math.round((replies / touched) * 100) : 0}%
-              </span>{" "}
-              miera odpovedí
-            </span>
-            <span>
-              <span className="text-[17px] font-semibold text-verify">
-                {counts["won"] ?? 0}
-              </span>{" "}
-              získaných
-            </span>
+        {/* Every number here is a way into the library, not a readout: a count
+            you cannot act on is decoration, and the whole point of the rail on
+            /kniha is that clicking a stage shows you exactly those companies. */}
+        {(book ?? []).length > 0 && (
+          <section
+            aria-label="Prehľad"
+            className="mx-auto mt-16 grid max-w-2xl grid-cols-2 gap-2 sm:grid-cols-4"
+          >
+            <StatLink href="/kniha" value={(book ?? []).length} label="leadov" />
+            <StatLink
+              href="/kniha?stav=contacted"
+              value={touched}
+              label="oslovených"
+            />
+            <StatLink
+              href="/kniha?stav=replied"
+              value={`${touched ? Math.round((replies / touched) * 100) : 0}%`}
+              label="miera odpovedí"
+              tone="text-lime-strong"
+            />
+            <StatLink
+              href="/kniha?stav=won"
+              value={counts["won"] ?? 0}
+              label="získaných"
+              tone="text-verify"
+            />
           </section>
         )}
 
-        {/* ── kniha leadov: filtre, úrovne, posledný prieskum ── */}
-        <LeadBook
-          leads={bookLeads}
-          freshLeadIds={freshLeadIds}
-          freshHunt={freshHunt}
+        {/* ── čo prieskum našiel ── */}
+        <HuntResults
+          leads={bookLeads.filter((l) => freshLeadIds.includes(l.id))}
+          funnel={freshHunt}
+          bookTotal={(book ?? []).length}
         />
 
         <WatchPanel watches={watchCards} />
       </main>
 
-      {/* ── tichá pätička ── */}
-      <footer className="mx-auto w-full max-w-4xl px-6 pb-10 pt-16 text-center">
-        <p className="text-[12.5px] text-faint">
-          {(plans ?? [])
-            .map(
-              (p) =>
-                `${p.name} €${p.price_eur_month} · ${p.monthly_credits.toLocaleString("sk-SK")} kr`,
-            )
-            .join("   ·   ")}
-        </p>
-      </footer>
     </div>
+  );
+}
+
+/** A number worth clicking. Each one lands in the library already filtered to
+ * the companies it counted, so the overview and the work share one vocabulary
+ * instead of the overview being a dead end. */
+function StatLink({
+  href,
+  value,
+  label,
+  tone,
+}: {
+  href: string;
+  value: number | string;
+  label: string;
+  tone?: string;
+}) {
+  return (
+    <Link
+      href={href}
+      className="t rounded-xl border border-edge bg-surface px-4 py-3 text-center hover:border-edge-2 hover:bg-surface-2"
+    >
+      <span className={`block text-[19px] font-semibold tabular-nums ${tone ?? "text-ink"}`}>
+        {value}
+      </span>
+      <span className="mt-0.5 block text-[12px] text-muted">{label}</span>
+    </Link>
   );
 }

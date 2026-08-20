@@ -193,7 +193,7 @@ function Contacts({ contacts }: { contacts: ContactRow[] }) {
   const KIND_LABEL = { person: "Štatutár", email: "E-mail", phone: "Telefón" };
   return (
     <div>
-      <SectionHeading title="Kontakt" hint="Komu list pôjde." />
+      <SectionHeading title="Kontakt" />
       <ul className="divide-y divide-edge/60 rounded-xl border border-edge bg-bg/40">
         {ordered.map((c) => (
           <li
@@ -257,7 +257,6 @@ function Dossier({ lead }: { lead: Lead }) {
     <div>
       <SectionHeading
         title="Zistenia"
-        hint="Každý fakt s vlastným zdrojom. Nič odvodené, nič doplnené."
         aside={
           <a
             href={`https://finstat.sk/${lead.companies.ico}`}
@@ -497,10 +496,7 @@ export function LeadRow({ lead }: { lead: Lead }) {
           <Dossier lead={lead} />
 
           <div>
-            <SectionHeading
-              title="Návrh listu"
-              hint="Zložený výhradne zo zistení vyššie."
-            />
+            <SectionHeading title="Návrh listu" />
             {writing ? (
               <p className="flex items-center gap-2 text-[13px] text-muted">
                 <span className="inline-block h-3 w-3 animate-spin rounded-full border border-edge-2 border-t-lime" />

@@ -14,7 +14,13 @@
   --border-2: #474a50;
   --text: #ecedf0;
   --muted: #9ea1a8;
-  --faint: #6d7078;
+  /* Raised from #6d7078, which failed WCAG AA for body text on every surface
+     in this palette (2.90:1 on --surface-2, below even the large-text bar) and
+     was used ~100 times for real content: IČO, stages, timestamps, counts.
+     #8e9199 is the lightest value that still reads as recessive while clearing
+     4.5:1 against all three backgrounds. Anfair scores prospects on exactly
+     this check; failing it ourselves was not defensible. */
+  --faint: #8e9199;
   --lime: #ff9500;       /* the edge; one warm accent, spent sparingly */
   --lime-strong: #ffab3d;
   --green: #7fae7a;

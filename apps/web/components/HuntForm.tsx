@@ -8,7 +8,10 @@ export function HuntForm() {
     runHunt,
     null,
   );
-  const [showTargets, setShowTargets] = useState(true);
+  // Collapsed by default: pasting explicit targets is the rare path, and an
+  // open textarea full of semicolon-separated example rows was the first thing
+  // the eye landed on when the answer is almost always "just describe them".
+  const [showTargets, setShowTargets] = useState(false);
   const [targetsText, setTargetsText] = useState("");
   const [proposeState, proposeAction, proposing] = useActionState<
     ActionState | null,
@@ -58,9 +61,6 @@ export function HuntForm() {
 
         {showTargets && (
           <div className="border-t border-edge px-5 py-3">
-            <p className="mb-1.5 text-[11px] uppercase tracking-wide text-faint">
-              voliteľné ciele · nechajte prázdne a nájde ich prompt · KRAJINA;IČO;URL;NÁZOV
-            </p>
             <textarea
               name="targets"
               rows={3}
