@@ -1,9 +1,9 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { orchestratorFetch } from "@/lib/orchestrator";
 import { AutoRefresh } from "@/components/AutoRefresh";
-import { Wordmark } from "@/components/Logo";
+import { AppShell } from "@/components/AppShell";
+import { signOut } from "@/app/actions";
 
 export const dynamic = "force-dynamic";
 
@@ -55,12 +55,32 @@ function Stat({
 
 export default async function StatusPage() {
   const supabase = await supabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+
   const { data: membership } = await supabase
     .from("organization_members")
     .select("org_id")
     .limit(1)
     .maybeSingle();
   if (!membership) redirect("/onboarding");
+
+  const [{ data: org2 }, { data: wallet }] = await Promise.all([
+    supabase
+      .from("organizations")
+      .select("name")
+      .eq("id", membership.org_id)
+      .maybeSingle(),
+    supabase
+      .from("internal_wallets")
+      .select("balance_credits")
+      .eq("org_id", membership.org_id)
+      .maybeSingle(),
+  ]);
+  const orgName = org2?.name ?? "";
+  const balance = wallet?.balance_credits ?? 0;
 
   const { status, body } = await orchestratorFetch("/stats");
   const ok = status === 200;
@@ -79,20 +99,17 @@ export default async function StatusPage() {
   );
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <AppShell
+      orgName={orgName}
+      balance={balance}
+      userEmail={user.email ?? ""}
+      signOut={signOut}
+    >
       {/* Always polling: this page exists to show a clock that may have
           stopped, and a stale number would defeat it. */}
       <AutoRefresh active intervalMs={20000} />
-      <header className="mx-auto flex w-full max-w-3xl items-center justify-between px-6 py-5">
-        <Link href="/app">
-          <Wordmark height={19} />
-        </Link>
-        <Link href="/app" className="t text-[13px] text-faint hover:text-ink">
-          Späť na leady
-        </Link>
-      </header>
-
-      <main className="mx-auto w-full max-w-3xl flex-1 px-6 pb-16 pt-4">
+      <div className="h-full overflow-y-auto">
+        <div className="mx-auto w-full max-w-3xl px-6 py-8">
         <h1 className="font-serif text-3xl tracking-tight text-ink">
           Stav systému
         </h1>
@@ -253,7 +270,8 @@ export default async function StatusPage() {
             hint={`${NUM.format(org.active_watches ?? 0)} aktívnych stráží`}
           />
         </div>
-      </main>
-    </div>
+        </div>
+      </div>
+    </AppShell>
   );
 }

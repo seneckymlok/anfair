@@ -21,17 +21,10 @@ export function HuntResults({
   funnel: { requested: number; qualified: number; tried: number; status: string } | null;
   bookTotal: number;
 }) {
-  if (leads.length === 0) {
-    // Nothing fresh to show, but the book still exists — say where it is
-    // rather than leaving the page to end in silence.
-    return bookTotal > 0 ? (
-      <p className="mt-16 text-center text-[13px] text-muted">
-        <Link href="/kniha" className="t text-lime-strong hover:text-lime">
-          {bookTotal} leadov v knižnici →
-        </Link>
-      </p>
-    ) : null;
-  }
+  // Nothing fresh: say nothing. The overview above is already a row of links
+  // into the library, and a second "N leadov v knižnici" under it repeated the
+  // same destination with the same number.
+  if (leads.length === 0) return null;
 
   return (
     <section className="mt-14 pb-8">

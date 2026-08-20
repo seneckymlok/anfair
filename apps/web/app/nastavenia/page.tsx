@@ -1,13 +1,17 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
+import { signOut } from "@/app/actions";
+import { AppShell } from "@/components/AppShell";
 import { SenderForm, type Sender } from "@/components/SenderForm";
-import { Wordmark } from "@/components/Logo";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   const supabase = await supabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
 
   const { data: membership } = await supabase
     .from("organization_members")
@@ -16,40 +20,47 @@ export default async function SettingsPage() {
     .maybeSingle();
   if (!membership) redirect("/onboarding");
 
-  const { data: org } = await supabase
-    .from("organizations")
-    .select(
-      `name, sender_name, sender_role, agency_name, services_description,
-       sender_email, sender_phone, sender_website`,
-    )
-    .eq("id", membership.org_id)
-    .maybeSingle();
+  const [{ data: org }, { data: wallet }] = await Promise.all([
+    supabase
+      .from("organizations")
+      .select(
+        `name, sender_name, sender_role, agency_name, services_description,
+         sender_email, sender_phone, sender_website`,
+      )
+      .eq("id", membership.org_id)
+      .maybeSingle(),
+    supabase
+      .from("internal_wallets")
+      .select("balance_credits")
+      .eq("org_id", membership.org_id)
+      .maybeSingle(),
+  ]);
   if (!org) redirect("/onboarding");
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="mx-auto flex w-full max-w-2xl items-center justify-between px-6 py-5">
-        <Link href="/app">
-          <Wordmark height={19} />
-        </Link>
-        <Link href="/app" className="t text-[13px] text-faint hover:text-ink">
-          Späť na leady
-        </Link>
-      </header>
+    <AppShell
+      orgName={org.name ?? ""}
+      balance={wallet?.balance_credits ?? 0}
+      userEmail={user.email ?? ""}
+      signOut={signOut}
+    >
+      <div className="h-full overflow-y-auto">
+        <div className="mx-auto w-full max-w-2xl px-6 py-10">
+          <h1 className="text-[20px] font-semibold text-ink">Nastavenia</h1>
 
-      <main className="mx-auto w-full max-w-2xl flex-1 px-6 pb-16 pt-6">
-        <h1 className="font-serif text-3xl tracking-tight text-ink">
-          Podpis pod listami
-        </h1>
-        <p className="mt-3 text-[14px] leading-relaxed text-muted">
-          Anfair nikdy nevymýšľa, kto list posiela. Údaje odtiaľto sa dopĺňajú
-          pod každý vygenerovaný list presne tak, ako ich zadáte.
-        </p>
-
-        <div className="mt-10">
-          <SenderForm sender={org as Sender} />
+          <section className="mt-8">
+            <h2 className="text-[13px] font-medium uppercase tracking-wide text-muted">
+              Podpis pod listami
+            </h2>
+            <p className="mt-2 max-w-prose text-[13.5px] leading-relaxed text-muted">
+              Dopĺňa sa pod každý vygenerovaný list presne tak, ako to zadáte.
+            </p>
+            <div className="mt-5">
+              <SenderForm sender={org as Sender} />
+            </div>
+          </section>
         </div>
-      </main>
-    </div>
+      </div>
+    </AppShell>
   );
 }

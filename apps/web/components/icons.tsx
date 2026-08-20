@@ -1,0 +1,96 @@
+/** One icon family, one stroke weight, one size token.
+ *
+ * Hand-rolled rather than pulled from a library: the app needs eight glyphs,
+ * and a dependency that ships a thousand is weight for nothing. They share a
+ * 24-unit grid, 1.5 stroke, round caps and `currentColor`, so they inherit
+ * text colour and never drift from each other the way mixed sets do.
+ */
+
+type IconProps = { className?: string; size?: number };
+
+function Svg({ size = 16, className, children }: IconProps & { children: React.ReactNode }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      {children}
+    </svg>
+  );
+}
+
+export const IconSearch = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="11" cy="11" r="7" />
+    <path d="m20 20-3.5-3.5" />
+  </Svg>
+);
+
+export const IconLibrary = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a2.5 2.5 0 0 1 0-5H20" />
+  </Svg>
+);
+
+export const IconPulse = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3 12h4l2.5-6 4 12 2.5-6h5" />
+  </Svg>
+);
+
+/** Sliders rather than a cogwheel: at 16px a gear's teeth collapse into a
+ * fuzzy circle that reads as a sun. Two tracks with knobs stay legible. */
+export const IconSettings = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 8h8M18 8h2" />
+    <circle cx="15" cy="8" r="2.25" />
+    <path d="M4 16h3M13 16h7" />
+    <circle cx="10" cy="16" r="2.25" />
+  </Svg>
+);
+
+export const IconLogout = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M15 17l5-5-5-5" />
+    <path d="M20 12H9" />
+    <path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6" />
+  </Svg>
+);
+
+export const IconFilter = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 6h16M7 12h10M10 18h4" />
+  </Svg>
+);
+
+export const IconCheck = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m5 13 4 4L19 7" />
+  </Svg>
+);
+
+export const IconChevron = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m6 9 6 6 6-6" />
+  </Svg>
+);
+
+export const IconClose = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M6 6l12 12M18 6 6 18" />
+  </Svg>
+);
+
+export const IconBolt = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13 3 5 14h5l-1 7 8-11h-5l1-7Z" />
+  </Svg>
+);

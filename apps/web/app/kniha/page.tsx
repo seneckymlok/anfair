@@ -1,8 +1,7 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
-import { Wordmark } from "@/components/Logo";
+import { AppShell } from "@/components/AppShell";
 import { Library, type LibraryLead } from "@/components/library/Library";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +33,11 @@ export default async function LibraryPage() {
 
   const orgName =
     (membership.organizations as unknown as { name: string } | null)?.name ?? "";
+  const { data: wallet } = await supabase
+    .from("internal_wallets")
+    .select("balance_credits")
+    .eq("org_id", membership.org_id)
+    .maybeSingle();
 
   const { data: leadRows } = await supabase
     .from("leads")
@@ -95,39 +99,13 @@ export default async function LibraryPage() {
   });
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="flex w-full items-center justify-between border-b border-edge px-6 py-4">
-        <div className="flex items-center gap-6">
-          <Link href="/app" className="t">
-            <Wordmark height={18} />
-          </Link>
-          <nav className="flex items-center gap-1 text-[13px]">
-            <Link
-              href="/app"
-              className="t rounded-full px-3 py-1.5 text-muted hover:bg-surface hover:text-ink"
-            >
-              Prieskum
-            </Link>
-            <span
-              aria-current="page"
-              className="rounded-full bg-surface px-3 py-1.5 font-medium text-ink"
-            >
-              Knižnica
-            </span>
-          </nav>
-        </div>
-        <div className="flex items-center gap-4 text-[13px]">
-          <span className="hidden text-muted sm:inline">{orgName}</span>
-          <Link href="/nastavenia" className="t text-muted hover:text-ink">
-            Podpis
-          </Link>
-          <form action={signOut}>
-            <button className="t text-muted hover:text-ink">Odhlásiť sa</button>
-          </form>
-        </div>
-      </header>
-
+    <AppShell
+      orgName={orgName}
+      balance={wallet?.balance_credits ?? 0}
+      userEmail={user.email ?? ""}
+      signOut={signOut}
+    >
       <Library leads={leads} />
-    </div>
+    </AppShell>
   );
 }

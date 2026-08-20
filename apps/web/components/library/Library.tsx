@@ -18,6 +18,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { SIGNAL_LABELS, STATUS_LABELS } from "@/lib/findings";
+import {
+  IconCheck,
+  IconClose,
+  IconFilter,
+  IconSearch,
+} from "@/components/icons";
 import { TODO_LABELS, compareTodo, todoReason, type TodoReason } from "@/lib/queue";
 import { LeadDetail } from "@/components/library/LeadDetail";
 import { BulkBar } from "@/components/library/BulkBar";
@@ -69,6 +75,8 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const searchRef = useRef<HTMLInputElement>(null);
+  const filterRef = useRef<HTMLDivElement>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
 
   // Reasons are computed once for the whole book: the rail needs the count
@@ -189,6 +197,15 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, selectedIndex, selected, picked.size, select]);
 
+  useEffect(() => {
+    if (!filterOpen) return;
+    function onDown(e: MouseEvent) {
+      if (!filterRef.current?.contains(e.target as Node)) setFilterOpen(false);
+    }
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [filterOpen]);
+
   // Keep the cursor row in view when moving by keyboard.
   useEffect(() => {
     if (!selectedId) return;
@@ -203,80 +220,139 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
   ];
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+    /* h-full, not flex-1: the parent <main> is a block, so flex-1 resolved to
+       nothing and the list grew to the height of all 90 rows — which pushed
+       the detail pane's centred content a thousand pixels below the fold and
+       made a rendered empty state look like a black void. */
+    <div className="flex h-full min-h-0 flex-col lg:flex-row">
       {/* ── ľavý stĺpec: filtre + zoznam ── */}
       <div
         className={`flex w-full flex-col border-edge lg:max-w-[26rem] lg:border-r ${
           selected ? "hidden lg:flex" : "flex"
         }`}
       >
-        <div className="border-b border-edge px-4 py-3">
+        {/* ── search ── */}
+        <div className="flex items-center gap-2 border-b border-edge px-3 py-2.5">
+          <IconSearch className="shrink-0 text-muted" />
           <input
             ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Hľadať firmu, IČO alebo poznámku…   /"
+            placeholder="Hľadať firmu, IČO, poznámku"
             aria-label="Hľadať v knižnici"
-            className="w-full rounded-lg border border-edge bg-surface px-3 py-2 text-[13.5px] text-ink outline-none placeholder:text-muted/70 focus:border-edge-2"
+            className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-muted"
           />
+          {query ? (
+            <button
+              onClick={() => setQuery("")}
+              aria-label="Vymazať hľadanie"
+              className="t shrink-0 rounded p-0.5 text-muted hover:text-ink"
+            >
+              <IconClose size={14} />
+            </button>
+          ) : (
+            <kbd className="shrink-0 rounded border border-edge px-1.5 text-[11px] text-muted">
+              /
+            </kbd>
+          )}
         </div>
 
-        <nav
-          aria-label="Filtre"
-          className="flex flex-wrap gap-1.5 border-b border-edge px-4 py-3"
-        >
-          {railItems.map((item) => (
-            <RailChip
-              key={item.label}
-              label={item.label}
-              count={item.count}
-              accent={item.accent}
-              active={filter.kind === item.f.kind}
-              onClick={() => setFilter(item.f)}
+        {/* ── toolbar ──
+            Two primary views as a segmented control, everything else behind one
+            popover. Eight chips wrapping across four rows gave every filter the
+            same weight as the view you actually live in, and read as clutter. */}
+        <div className="flex items-center gap-1.5 border-b border-edge px-3 py-2">
+          <div className="flex rounded-lg bg-surface p-0.5">
+            <SegButton
+              label="Všetky"
+              count={leads.length}
+              active={filter.kind === "all"}
+              onClick={() => setFilter({ kind: "all" })}
             />
-          ))}
-          {STATUS_ORDER.filter((s) => counts.status[s]).map((s) => (
-            <RailChip
-              key={s}
-              label={STATUS_LABELS[s] ?? s}
-              count={counts.status[s]}
-              active={filter.kind === "status" && filter.value === s}
-              onClick={() =>
-                setFilter(
-                  filter.kind === "status" && filter.value === s
-                    ? { kind: "all" }
-                    : { kind: "status", value: s },
-                )
-              }
+            <SegButton
+              label="Treba konať"
+              count={todos.size}
+              accent
+              active={filter.kind === "todo"}
+              onClick={() => setFilter({ kind: "todo" })}
             />
-          ))}
-          {Object.entries(counts.signal)
-            .sort((a, b) => b[1] - a[1])
-            .map(([key, count]) => (
-              <RailChip
-                key={key}
-                label={SIGNAL_LABELS[key] ?? key}
-                count={count}
-                active={filter.kind === "signal" && filter.value === key}
-                onClick={() =>
-                  setFilter(
-                    filter.kind === "signal" && filter.value === key
-                      ? { kind: "all" }
-                      : { kind: "signal", value: key },
-                  )
-                }
-              />
-            ))}
-        </nav>
+          </div>
+
+          <div className="relative ml-auto" ref={filterRef}>
+            <button
+              onClick={() => setFilterOpen(!filterOpen)}
+              aria-expanded={filterOpen}
+              aria-haspopup="menu"
+              className={`t flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[12.5px] ${
+                filter.kind === "status" || filter.kind === "signal"
+                  ? "border-lime/40 text-lime-strong"
+                  : "border-edge text-muted hover:border-edge-2 hover:text-ink"
+              }`}
+            >
+              <IconFilter size={14} />
+              {filter.kind === "status"
+                ? STATUS_LABELS[filter.value] ?? filter.value
+                : filter.kind === "signal"
+                  ? SIGNAL_LABELS[filter.value] ?? filter.value
+                  : "Filter"}
+            </button>
+
+            {filterOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-20 mt-1.5 max-h-[24rem] w-64 overflow-y-auto rounded-xl border border-edge-2 bg-surface-2 py-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.85)]"
+              >
+                <FilterGroup label="Fáza">
+                  {STATUS_ORDER.filter((k) => counts.status[k]).map((k) => (
+                    <FilterRow
+                      key={k}
+                      label={STATUS_LABELS[k] ?? k}
+                      count={counts.status[k]}
+                      checked={filter.kind === "status" && filter.value === k}
+                      onClick={() => {
+                        setFilter(
+                          filter.kind === "status" && filter.value === k
+                            ? { kind: "all" }
+                            : { kind: "status", value: k },
+                        );
+                        setFilterOpen(false);
+                      }}
+                    />
+                  ))}
+                </FilterGroup>
+                {Object.keys(counts.signal).length > 0 && (
+                  <FilterGroup label="Signál">
+                    {Object.entries(counts.signal)
+                      .sort((a, b) => b[1] - a[1])
+                      .map(([k, n]) => (
+                        <FilterRow
+                          key={k}
+                          label={SIGNAL_LABELS[k] ?? k}
+                          count={n}
+                          checked={filter.kind === "signal" && filter.value === k}
+                          onClick={() => {
+                            setFilter(
+                              filter.kind === "signal" && filter.value === k
+                                ? { kind: "all" }
+                                : { kind: "signal", value: k },
+                            );
+                            setFilterOpen(false);
+                          }}
+                        />
+                      ))}
+                  </FilterGroup>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
 
         <ul
           ref={listRef}
-          /* Extra bottom room while the bulk bar is up, so the last rows stay
-             reachable instead of hiding under it. */
           className={`min-h-0 flex-1 overflow-y-auto ${picked.size > 0 ? "pb-24" : ""}`}
         >
           {visible.length === 0 && (
-            <li className="px-4 py-10 text-center text-[13px] text-muted">
+            <li className="px-4 py-12 text-center text-[13px] text-muted">
               Nič nevyhovuje.
             </li>
           )}
@@ -303,12 +379,7 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
             onClose={() => select(null)}
           />
         ) : (
-          <div className="flex flex-1 items-center justify-center px-6">
-            <p className="text-[13px] text-muted">
-              Vyberte firmu zo zoznamu.{" "}
-              <span className="text-faint">j / k · Esc</span>
-            </p>
-          </div>
+          <EmptyDetail count={visible.length} />
         )}
       </div>
 
@@ -322,7 +393,7 @@ export function Library({ leads }: { leads: LibraryLead[] }) {
   );
 }
 
-function RailChip({
+function SegButton({
   label,
   count,
   active,
@@ -339,18 +410,64 @@ function RailChip({
     <button
       onClick={onClick}
       aria-pressed={active}
-      className={`t rounded-full border px-2.5 py-1 text-[12px] ${
+      className={`t rounded-[6px] px-2.5 py-1 text-[12.5px] ${
         active
-          ? "border-transparent bg-ink text-bg"
-          : accent && count > 0
-            ? "border-lime/40 text-lime-strong hover:border-lime"
-            : "border-edge text-muted hover:border-edge-2 hover:text-ink"
+          ? "bg-surface-2 font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.4)]"
+          : "text-muted hover:text-ink"
       }`}
     >
       {label}
-      <span className={`ml-1.5 tabular-nums ${active ? "opacity-60" : "opacity-70"}`}>
+      <span
+        className={`ml-1.5 tabular-nums ${
+          accent && count > 0 && !active ? "text-lime-strong" : "opacity-70"
+        }`}
+      >
         {count}
       </span>
+    </button>
+  );
+}
+
+function FilterGroup({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="py-1">
+      <p className="px-3 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted">
+        {label}
+      </p>
+      {children}
+    </div>
+  );
+}
+
+function FilterRow({
+  label,
+  count,
+  checked,
+  onClick,
+}: {
+  label: string;
+  count: number;
+  checked: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      role="menuitemradio"
+      aria-checked={checked}
+      onClick={onClick}
+      className="t flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-ink hover:bg-surface"
+    >
+      <span className="w-3.5 shrink-0 text-lime-strong">
+        {checked && <IconCheck size={14} />}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="shrink-0 tabular-nums text-[12px] text-muted">{count}</span>
     </button>
   );
 }
@@ -370,53 +487,101 @@ function LeadListRow({
   onSelect: () => void;
   onToggle: () => void;
 }) {
+  // A second line only when there is something to say on it. Reserving one for
+  // every row cost 40% of the visible list to repeat the word "nový".
+  const sub = todo ? TODO_LABELS[todo] : lead.notes;
   return (
     <li
       data-lead={lead.id}
-      className={`border-b border-edge/60 ${active ? "bg-surface-2" : "hover:bg-surface"}`}
+      className={`group border-b border-edge/40 ${
+        active ? "bg-surface-2" : "hover:bg-surface/70"
+      }`}
     >
-      <div className="flex items-start gap-2 px-3 py-2.5">
+      <div className="flex items-center gap-2 px-3 py-1.5">
+        {/* Hidden until hover or use: a column of empty boxes down the whole
+            list reads as a form to fill in, not a list to read. */}
         <input
           type="checkbox"
           checked={checked}
           onChange={onToggle}
           aria-label={`Vybrať ${lead.company?.name ?? "firmu"}`}
-          className="mt-1 h-3.5 w-3.5 shrink-0 accent-lime"
+          className={`h-3.5 w-3.5 shrink-0 accent-lime ${
+            checked ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+          }`}
         />
         <button
           onClick={onSelect}
-          className="min-w-0 flex-1 text-left"
+          className="min-w-0 flex-1 py-0.5 text-left"
           aria-current={active ? "true" : undefined}
         >
-          <div className="flex items-baseline gap-2">
-            <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">
+          <span className="flex items-baseline gap-2">
+            <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink">
               {lead.company?.name ?? "…"}
             </span>
+            {lead.priority_flag && (
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-lime-strong"
+                title="kvalifikované"
+              />
+            )}
             <span
-              className={`shrink-0 tabular-nums text-[13px] ${
+              className={`w-6 shrink-0 text-right tabular-nums text-[12.5px] ${
                 lead.priority_flag ? "text-lime-strong" : "text-muted"
               }`}
             >
               {lead.priority_score}
             </span>
-          </div>
-          <div className="mt-1 flex items-center gap-2 text-[11.5px]">
-            <span className="text-muted">
-              {STATUS_LABELS[lead.status] ?? lead.status}
+          </span>
+          {sub && (
+            <span
+              className={`mt-0.5 block truncate text-[11.5px] ${
+                todo ? "text-lime-strong" : "text-muted"
+              }`}
+            >
+              {sub}
             </span>
-            {todo && (
-              <span className="truncate text-lime-strong">
-                · {TODO_LABELS[todo]}
-              </span>
-            )}
-            {lead.notes && !todo && (
-              <span className="truncate text-muted/80" title={lead.notes}>
-                · {lead.notes}
-              </span>
-            )}
-          </div>
+          )}
         </button>
       </div>
     </li>
+  );
+}
+
+/** The pane before anything is selected.
+ *
+ * It used to be a black rectangle taking two thirds of the window, which read
+ * as a page that had failed to load. An empty state is the one moment the
+ * interface has the reader's full attention and nothing to compete with, so it
+ * spends it teaching the shortcuts that make the rest of the screen fast.
+ */
+function EmptyDetail({ count }: { count: number }) {
+  const keys: [string, string][] = [
+    ["j / k", "pohyb v zozname"],
+    ["1 – 3", "posunúť fázu"],
+    ["/", "hľadať"],
+    ["x", "označiť pre hromadnú akciu"],
+    ["Esc", "zrušiť"],
+  ];
+  return (
+    <div className="flex flex-1 items-center justify-center px-6 py-10">
+      <div className="w-full max-w-xs">
+        <p className="text-[14px] text-ink">Vyberte firmu</p>
+        <p className="mt-1 text-[13px] text-muted">
+          {count === 1 ? "1 firma v zobrazení" : `${count} firiem v zobrazení`}
+        </p>
+        <dl className="mt-6 space-y-1.5">
+          {keys.map(([key, what]) => (
+            <div key={key} className="flex items-baseline gap-3 text-[12.5px]">
+              <dt className="w-20 shrink-0">
+                <kbd className="rounded border border-edge bg-surface px-1.5 py-0.5 text-[11px] text-muted">
+                  {key}
+                </kbd>
+              </dt>
+              <dd className="text-muted">{what}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </div>
   );
 }

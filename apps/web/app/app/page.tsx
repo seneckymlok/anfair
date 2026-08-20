@@ -12,7 +12,8 @@ import {
   type HuntRow,
   type ResearchingLead,
 } from "@/components/ResearchPanel";
-import { Logo, Wordmark } from "@/components/Logo";
+import { Logo } from "@/components/Logo";
+import { AppShell } from "@/components/AppShell";
 import { WatchPanel, type WatchCard } from "@/components/WatchPanel";
 import { isThin, pendingJobs } from "@/lib/findings";
 
@@ -29,6 +30,10 @@ const LEAD_SELECT = `id, status, priority_score, priority_flag, signals, lens_id
 
 export default async function Home() {
   const supabase = await supabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
 
   const { data: membership } = await supabase
     .from("organization_members")
@@ -361,45 +366,14 @@ export default async function Home() {
   const replies = [...REPLIED].reduce((n, s) => n + (counts[s] ?? 0), 0);
 
   return (
-    <div className="flex min-h-screen flex-col">
-      {/* ── horná lišta ── */}
-      <header className="mx-auto flex w-full max-w-4xl items-center justify-between px-6 py-5">
-        <Wordmark height={19} />
-        <div className="flex items-center gap-5 text-sm">
-          <span className="hidden text-faint sm:inline">{orgName}</span>
-          <Link
-            href="/kniha"
-            className="t text-[13px] font-medium text-muted hover:text-ink"
-          >
-            Knižnica
-          </Link>
-          <Link href="/stav" className="t text-[13px] text-muted hover:text-ink">
-            Stav
-          </Link>
-          <Link
-            href="/nastavenia"
-            className="t text-[13px] text-muted hover:text-ink"
-          >
-            Podpis
-            {senderMissing && (
-              <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-lime align-middle" />
-            )}
-          </Link>
-          <span className="t flex items-center gap-2 rounded-full border border-edge px-3 py-1.5 text-[13px] text-muted">
-            <span
-              className={`inline-block h-1.5 w-1.5 rounded-full ${balance === 0 ? "bg-danger" : "bg-lime"}`}
-            />
-            {balance.toLocaleString("sk-SK")} kreditov
-          </span>
-          <form action={signOut}>
-            <button className="t text-[13px] text-faint hover:text-ink">
-              Odhlásiť sa
-            </button>
-          </form>
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-4xl flex-1 px-6">
+    <AppShell
+      orgName={orgName}
+      balance={balance}
+      userEmail={user.email ?? ""}
+      signOut={signOut}
+    >
+      <div className="h-full overflow-y-auto">
+        <div className="mx-auto w-full max-w-4xl px-6 pb-16">
         {/* ── otázka ── */}
         <section
           className={`flex flex-col items-center text-center ${
@@ -412,6 +386,19 @@ export default async function Home() {
           </h1>
           <HuntForm />
         </section>
+
+        {/* The badge that used to carry this lived in the top bar, which no
+            longer exists. Kept because an unconfigured signature means every
+            letter goes out unsigned — worth one quiet line, once, where the
+            letters are actually started. */}
+        {senderMissing && (
+          <p className="mx-auto mt-6 max-w-2xl text-center text-[13px] text-muted">
+            Listy zatiaľ nemajú podpis.{" "}
+            <Link href="/nastavenia" className="t text-lime-strong hover:text-lime">
+              Doplniť v nastaveniach →
+            </Link>
+          </p>
+        )}
 
         <AutoRefresh
           active={
@@ -462,9 +449,9 @@ export default async function Home() {
         />
 
         <WatchPanel watches={watchCards} />
-      </main>
-
-    </div>
+        </div>
+      </div>
+    </AppShell>
   );
 }
 
