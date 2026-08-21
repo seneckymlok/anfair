@@ -110,9 +110,9 @@ def test_keep_ignores_the_units_age_entirely():
 # ── to_row(): the address that used to be thrown away ───────────────────────
 
 _COLUMNS = (
-    "ico", "name", "nace_code", "region", "municipality", "street",
-    "postal_code", "district", "legal_form", "established_on",
-    "register_updated_on", "org_size", "raw",
+    "ico", "name", "nace_code", "region", "municipality",
+    "municipality_folded", "street", "postal_code", "district", "legal_form",
+    "established_on", "register_updated_on", "org_size", "raw",
 )
 
 

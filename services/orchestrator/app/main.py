@@ -100,6 +100,7 @@ class ResolvedCriteria(BaseModel):
     country: str = Field(pattern="^(SK|CZ)$")
     nace_prefixes: list[str] = Field(default_factory=list, max_length=24)
     region_codes: list[str] = Field(default_factory=list, max_length=16)
+    cities: list[str] = Field(default_factory=list, max_length=16)
     signals: list[str] = Field(default_factory=list, max_length=8)
     count: int = Field(default=10, ge=1, le=100)
 
@@ -208,6 +209,7 @@ async def clarify_route(
             target_count=body.criteria.count,
         )
         prior_regions = body.criteria.region_codes
+        prior_cities = body.criteria.cities
     else:
         try:
             lens_request = await resolve_lens_request(body.prompt)
@@ -222,6 +224,7 @@ async def clarify_route(
             log.exception("orchestrator agent failed")
             raise HTTPException(status_code=502, detail={"error": "agent_failed"}) from exc
         prior_regions = []
+        prior_cities = []
 
     lens = await _match_lens(identity.org_id, lens_request)
     answers = body.answers or {}
@@ -232,6 +235,11 @@ async def clarify_route(
         or prior_regions
         or clarify._mentions_region(body.prompt)
     )
+    # No city *question* -- naming a town in the prompt narrows to it, and
+    # nothing else ever asks. Region was left unasked for the same reason
+    # (nationwide is the right default); a town is a narrowing the user
+    # volunteered, not a gap in what they said.
+    cities = prior_cities or clarify._mentions_city(body.prompt)
     signals = answers.get("signals") or clarify._mentions_signals(body.prompt)
     nace = answers.get("industry") or list(lens_request.nace_prefixes or [])
     count = None
@@ -242,17 +250,22 @@ async def clarify_route(
             count = None
 
     criteria = clarify.Criteria(
-        lens_request, region_codes=regions, signals=signals, count=count
+        lens_request, region_codes=regions, signals=signals, count=count,
+        cities=cities,
     )
     criteria.nace_prefixes = nace
 
     pool = await get_pool()
+    # Before any count is quoted: a town too thin to fill the hunt widens to
+    # its region here, so pool_matches and the estimate describe the search
+    # that will actually run.
+    await clarify.resolve_place(pool, identity.org_id, criteria)
     questions = await clarify.build_questions(
         pool, identity.org_id, body.prompt, criteria, set(answers.keys())
     )
     pool_matches = await dispatch.count_matching(
         pool, identity.org_id, criteria.country, criteria.nace_prefixes,
-        regions=criteria.region_codes,
+        regions=criteria.region_codes, cities=criteria.cities,
     )
     estimate = await clarify.estimate_cost(pool, lens, criteria.count)
     balance = await pool.fetchval(
@@ -294,6 +307,7 @@ async def orchestrate(
         return await _run_hunt(
             identity, body, lens_request,
             region_codes=body.criteria.region_codes,
+            cities=body.criteria.cities,
         )
 
     # The parse credit is already deducted by the dependency; if the agent
@@ -325,6 +339,7 @@ async def _run_hunt(
     body: "OrchestrateRequest",
     lens_request: LensRequest,
     region_codes: list[str] | None = None,
+    cities: list[str] | None = None,
 ):
     """Select, create and charge — shared by the parsed and the confirmed path.
 
@@ -333,6 +348,11 @@ async def _run_hunt(
     same way, rather than two code paths drifting apart."""
     lens = await _match_lens(identity.org_id, lens_request)
     regions = list(region_codes or [])
+    # Already resolved against the pool by /orchestrate-clarify, so an empty
+    # list here means "no town, or a town too thin to hold" -- not "nobody
+    # looked". The unclarified path never sets it, which keeps a one-shot
+    # /orchestrate nationwide exactly as before.
+    towns = list(cities or [])
 
     pool = await get_pool()
     targets = [t.model_dump() for t in body.targets] if body.targets else []
@@ -355,6 +375,7 @@ async def _run_hunt(
                 signal_weights=lens["signal_weights"],
                 regions=regions,
                 required_signals=lens_request.required_signals,
+                cities=towns,
             )
             if not targets:
                 await credits.refund(identity.org_id, "ai.orchestrator_parse")
@@ -374,7 +395,7 @@ async def _run_hunt(
             auto_selected = True
             pool_matches = await dispatch.count_matching(
                 conn, identity.org_id, lens_request.region,
-                lens_request.nace_prefixes, regions=regions,
+                lens_request.nace_prefixes, regions=regions, cities=towns,
             )
             # The hunt contract: requested_count qualified leads. The worker
             # refills from the pool every time research settles short of it —
@@ -391,6 +412,10 @@ async def _run_hunt(
                     "region": lens_request.region,
                     "nace_prefixes": lens_request.nace_prefixes,
                     "region_codes": regions,
+                    # Stored so the worker's refill narrows the same way the
+                    # first selection did. A hunt that started in one town must
+                    # not quietly go nationwide to top itself up.
+                    "cities": towns,
                     "signals": lens_request.required_signals,
                 },
             )

@@ -138,6 +138,7 @@ async def check_and_refill(lead_id) -> None:
                 # to the previous nationwide behaviour rather than erroring.
                 regions=criteria.get("region_codes") or [],
                 required_signals=criteria.get("signals") or [],
+                cities=criteria.get("cities") or [],
             )
             if not candidates:
                 await conn.execute(

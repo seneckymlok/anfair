@@ -1,6 +1,6 @@
 """Shared test hygiene.
 
-The e2e tests seed fixture companies (IČO 6000000x) into the shared companies
+The e2e tests seed fixture companies (IČO 600000xx) into the shared companies
 pool with source='registeruz_ingest' because the auto-selection SQL requires
 that source. Without cleanup they leak into the dev pool and show up in real
 hunts against real registries, which report — correctly — that they do not
@@ -47,7 +47,11 @@ def _purge() -> None:
 
     async def run():
         pool = await get_pool()
-        await pool.execute("delete from companies where ico like '6000000%'")
+        # '600000%', not '6000000%': the narrower pattern left the whole
+        # 6000009x band unpurged, so a city-targeting test that failed
+        # mid-run leaked Bratislava fixtures into the shared pool -- where
+        # the next run's city counts would quietly include them.
+        await pool.execute("delete from companies where ico like '600000%'")
         await close_pool()
 
     asyncio.run(run())

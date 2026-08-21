@@ -147,9 +147,22 @@ async def lock_org_dispatch(conn, org_id) -> None:
     await conn.execute("select pg_advisory_xact_lock(hashtext($1::text))", str(org_id))
 
 
+# A city filter is a prefix match, not an equality test. The register stores
+# "Bratislava - mestská časť Nové Mesto", so `municipality = 'Bratislava'`
+# matches nothing while `municipality_folded like 'bratislav%'` matches all
+# seventeen boroughs -- which is what a person naming the city means. Folding
+# happens on both sides through taxonomy.fold; see migration 0036.
+def _city_clause(cities: list[str] | None, params: list) -> str:
+    if not cities:
+        return ""
+    params.append([f"{c}%" for c in cities])
+    return f"and c.municipality_folded like any(${len(params)})"
+
+
 async def count_matching(
     db, org_id, region: str, nace_prefixes: list[str],
     regions: list[str] | None = None,
+    cities: list[str] | None = None,
 ) -> int:
     """How many untouched companies match at all, ignoring the requested
     count.
@@ -169,6 +182,7 @@ async def count_matching(
     if regions:
         params.append(regions)
         region_clause = f"and c.region = any(${len(params)})"
+    city_clause = _city_clause(cities, params)
     return await db.fetchval(
         f"""select count(*)
             from companies c
@@ -177,6 +191,7 @@ async def count_matching(
               and c.name !~* 'v likvid|v konkurz'
               {nace_clause}
               {region_clause}
+              {city_clause}
               and not exists (select 1 from leads l
                               where l.org_id = $1 and l.company_id = c.id)
               and not exists (select 1 from do_not_contact d
@@ -190,6 +205,7 @@ async def select_candidates(
     signal_weights: dict | None = None,
     regions: list[str] | None = None,
     required_signals: list[str] | None = None,
+    cities: list[str] | None = None,
 ) -> list[dict]:
     """Next-best untouched companies for this org, ranked on the evidence the
     Lens is about to score. `db` is any asyncpg executor (pool or connection),
@@ -210,6 +226,7 @@ async def select_candidates(
     if regions:
         params.append(regions)
         region_clause = f"and c.region = any(${len(params)})"
+    city_clause = _city_clause(cities, params)
     params.append(count)
 
     # What the *user* asked for outranks what the Lens generally weights: a
@@ -257,6 +274,7 @@ async def select_candidates(
               )
               {nace_clause}
               {region_clause}
+              {city_clause}
               and not exists (select 1 from leads l
                               where l.org_id = $1 and l.company_id = c.id)
               and not exists (select 1 from do_not_contact d

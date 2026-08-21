@@ -1,15 +1,23 @@
-"""Human names for the codes the pool stores.
+"""Human names for the codes the pool stores, and the folding both ends use.
 
 The registry gives Anfair numbers: NUTS region codes and two-digit NACE codes.
-`companies.nace_text` is empty for all 101 000 rows and `municipality` for all
-of them too, so these maps are the only way to put a readable word in front of
-a person — and the only honest way to *offer* a choice, since an option nobody
-can read is not a choice.
+`companies.nace_text` is empty for every row, so these maps are the only way to
+put a readable word in front of a person — and the only honest way to *offer* a
+choice, since an option nobody can read is not a choice.
+
+`municipality` used to be empty too, and most of this module was written around
+that. 0035 changed it: the register had been sending `mesto` all along and the
+ingest was discarding it. What it sends is not a bare city name, though —
+"Bratislava - mestská časť Nové Mesto", "Košice - mestská časť Sever" — so a
+prompt saying "Bratislava" has to match seventeen different stored strings.
+That is what `fold` and prefix matching are for.
 
 Both maps are closed sets from published classifications, not guesses. A code
 missing from them falls back to the code itself rather than to an invented
 label: showing "SK099" is unhelpful, but showing the wrong region name is worse.
 """
+
+import unicodedata
 
 # NUTS 3, the eight Slovak regions. Population-weighted counts in the live pool
 # match the published distribution (Bratislava largest by a wide margin), which
@@ -68,6 +76,25 @@ NACE_DIVISIONS: dict[str, str] = {
 }
 
 
+def fold(text: str) -> str:
+    """Lowercase and strip diacritics.
+
+    Lives here rather than in clarify because both ends of the city filter
+    need it and they must not drift: `sourcing` folds `mesto` into
+    `municipality_folded` on the way in, `clarify` folds the prompt on the way
+    out, and a match happens only if the two agree character for character.
+    Slovak is routinely typed without diacritics — "kosicky kraj", "zilina",
+    "trzby" — so matching the accented form only meant those prompts silently
+    failed. Decompose, drop the combining marks, recompose.
+
+    Migration 0036 backfills the same folding in SQL with translate() over the
+    Slovak and Czech alphabets; test_sourcing asserts the two agree."""
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", text.lower())
+        if not unicodedata.combining(ch)
+    )
+
+
 def region_label(code: str | None) -> str:
     if not code:
         return "neuvedený región"
@@ -80,13 +107,23 @@ def nace_label(code: str | None) -> str:
     return NACE_DIVISIONS.get(code[:2], f"NACE {code[:2]}")
 
 
-# Towns people name when they mean a region. `municipality` is empty for every
-# company in the pool, so a town can only ever narrow to its region — matching
-# it here is honest about that, whereas storing it as a filter would promise
-# city-level targeting the data cannot deliver.
+# Towns people name, and the region each belongs to.
+#
+# This map was a workaround: `municipality` was empty for every company, so a
+# town could only ever narrow to its region, and matching it here was the
+# honest version of that limit. 0035 filled the column in, so the reasoning
+# changes rather than the map. A town is now matched as a town first; the
+# region stays as the *fallback*, for when the narrow filter would return too
+# few companies to fill the hunt. Someone typing "firmy v Poprade" who could
+# only be given four Poprad companies means the surrounding area, and widening
+# to Prešovský kraj is the right answer — but it is a second choice now, not
+# the only one available.
 #
 # Keys are written folded (lowercase, no diacritics) because prompts routinely
-# arrive that way: "zilina", "kosice", "presov".
+# arrive that way: "zilina", "kosice", "presov". They double as the prefix
+# matched against `municipality_folded`, which is why "bratislav" (not
+# "bratislava") is the correct key: it has to catch "bratislava - mestska cast
+# nove mesto" as well as the bare name.
 REGION_ALIASES: dict[str, str] = {
     "bratislav": "SK010",
     "trnav": "SK021",
@@ -106,3 +143,34 @@ REGION_ALIASES: dict[str, str] = {
     "michalovc": "SK042",
     "spisska": "SK042",
 }
+
+
+# Readable names for the alias stems, for the confirm card. The stems are
+# deliberately truncated so they match declensions and borough names, which
+# makes them unfit to show anyone: "firmy v bratislav" is not a sentence. Same
+# closed set as REGION_ALIASES, and asserted to stay in step.
+TOWN_LABELS: dict[str, str] = {
+    "bratislav": "Bratislava",
+    "trnav": "Trnava",
+    "piestan": "Piešťany",
+    "trencin": "Trenčín",
+    "prievidz": "Prievidza",
+    "nitr": "Nitra",
+    "nove zamky": "Nové Zámky",
+    "zilin": "Žilina",
+    "martin": "Martin",
+    "ruzomberok": "Ružomberok",
+    "banska bystric": "Banská Bystrica",
+    "zvolen": "Zvolen",
+    "presov": "Prešov",
+    "poprad": "Poprad",
+    "kosic": "Košice",
+    "michalovc": "Michalovce",
+    "spisska": "Spišská Nová Ves",
+}
+
+
+def town_label(alias: str) -> str:
+    """A stem's readable name, falling back to the stem rather than to an
+    invented one — the same rule region_label and nace_label follow."""
+    return TOWN_LABELS.get(alias, alias)

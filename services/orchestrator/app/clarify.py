@@ -22,15 +22,16 @@ hallucinate a confidence it does not have.
 """
 
 import re
-import unicodedata
 
-from .dispatch import DEFERRED_UNTIL_QUALIFIED
+from .dispatch import DEFERRED_UNTIL_QUALIFIED, count_matching
 from .taxonomy import (
     NACE_DIVISIONS,
     REGION_ALIASES,
     SK_REGIONS,
+    fold as _fold,
     nace_label,
     region_label,
+    town_label,
 )
 
 # Three at most. Past that it stops being a clarification and becomes a form,
@@ -47,11 +48,25 @@ class Criteria:
     cannot know. Verified: adding one put `region_codes` straight into
     model_json_schema()."""
 
-    def __init__(self, lens_request, region_codes=None, signals=None, count=None):
+    def __init__(self, lens_request, region_codes=None, signals=None,
+                 count=None, cities=None):
         self.persona = lens_request.persona
         self.country = lens_request.region
         self.nace_prefixes = list(lens_request.nace_prefixes or [])
         self.region_codes = list(region_codes or [])
+        # Folded city prefixes, matched against companies.municipality_folded.
+        # Empty is the normal case: nationwide is still the default and a
+        # prompt has to name a town for anything to land here.
+        self.cities = list(cities or [])
+        # Set by resolve_place once the pool has been counted: 'city' when the
+        # town filter held, 'region' when it was too thin and widened, None
+        # when no place was named at all. The confirm card reads it, because a
+        # search that quietly widened must say so.
+        self.place_resolution = None
+        # The town that was dropped when the search widened. Kept separately
+        # because `cities` is cleared on widening -- and the confirm card
+        # cannot say "Poprad was too thin" from an empty list.
+        self.widened_from: list[str] = []
         self.signals = list(signals or lens_request.required_signals or [])
         self.count = count or lens_request.target_count
 
@@ -62,6 +77,10 @@ class Criteria:
             "nace_prefixes": self.nace_prefixes,
             "region_codes": self.region_codes,
             "region_labels": [region_label(c) for c in self.region_codes],
+            "cities": self.cities,
+            "city_labels": [town_label(c) for c in self.cities],
+            "widened_from_labels": [town_label(c) for c in self.widened_from],
+            "place_resolution": self.place_resolution,
             "nace_labels": [nace_label(c) for c in self.nace_prefixes],
             "signals": self.signals,
             "count": self.count,
@@ -102,19 +121,6 @@ _NUMBER_WORDS = (
 )
 
 
-def _fold(text: str) -> str:
-    """Lowercase and strip diacritics.
-   
-    Slovak is routinely typed without them — "kosicky kraj", "zilina",
-    "trzby" — and matching on the accented form only meant those prompts
-    silently failed to name a region the user had clearly named. Decompose,
-    drop the combining marks, recompose."""
-    return "".join(
-        ch for ch in unicodedata.normalize("NFD", text.lower())
-        if not unicodedata.combining(ch)
-    )
-
-
 def _mentions_count(prompt: str) -> bool:
     return bool(re.search(r"\d", prompt)) or any(
         w in prompt for w in _NUMBER_WORDS
@@ -122,12 +128,12 @@ def _mentions_count(prompt: str) -> bool:
 
 
 def _mentions_region(prompt: str) -> list[str]:
-    """Region codes the prompt names, by region word or by its main city.
+    """Region codes the prompt names, by region word or by its main town.
 
-    City names are matched only to their region, never stored as a filter:
-    `municipality` is empty for every company in the pool, so "in Košice" can
-    honestly narrow to Košický kraj and no further. Promising the city would be
-    a filter that silently does nothing."""
+    Still returned when the prompt names only a town, because the region is
+    the *fallback* the town narrows within: see `resolve_place`. Until 0035
+    this was all a town could ever produce, `municipality` being empty for
+    every company in the pool."""
     folded = _fold(prompt)
     hits: list[str] = []
     for code, label in SK_REGIONS.items():
@@ -140,6 +146,56 @@ def _mentions_region(prompt: str) -> list[str]:
         if alias in folded and code not in hits:
             hits.append(code)
     return hits
+
+
+def _mentions_city(prompt: str) -> list[str]:
+    """Folded town prefixes the prompt names, for the narrow filter.
+
+    The same alias keys `_mentions_region` reads, used for the other half of
+    the answer: "firmy v Poprade" yields both `poprad` here and SK041 there,
+    and `resolve_place` decides which of the two the hunt actually runs under.
+
+    Returned as prefixes deliberately. The register stores "Bratislava -
+    mestská časť Nové Mesto", so the key "bratislav" has to match a leading
+    substring rather than a whole value — and the same shortening is what
+    makes "poprad" match "Poprade" in the prompt. Both ends are folded through
+    taxonomy.fold, which is the only reason they meet."""
+    folded = _fold(prompt)
+    return [alias for alias in REGION_ALIASES if alias in folded]
+
+
+# How thin a town has to be before the search widens to its region. Below the
+# number of companies the hunt intends to research, the filter cannot fill the
+# request, and someone asking for twenty-five leads "v Poprade" plainly means
+# the area rather than the four companies literally inside the town boundary.
+# At or above it, the town is what they asked for and it is what they get.
+async def resolve_place(db, org_id, criteria: "Criteria") -> None:
+    """Decide between the town and its region, by counting the pool.
+
+    Mutates `criteria` and records which way it went in `place_resolution`,
+    because a search that widened silently is a search that lied about what it
+    did — the confirm card states the outcome either way.
+
+    The count is taken under the industry filter the hunt will actually run
+    with, so "reštaurácie v Poprade" and "stavebné firmy v Poprade" can
+    legitimately resolve differently. Same rule as every other count in this
+    module: never offer a narrowing that leads to an empty hunt."""
+    if not criteria.cities:
+        criteria.place_resolution = None
+        return
+    in_city = await count_matching(
+        db, org_id, criteria.country, criteria.nace_prefixes,
+        regions=criteria.region_codes, cities=criteria.cities,
+    )
+    if in_city >= criteria.count:
+        criteria.place_resolution = "city"
+        return
+    # Too thin. Drop the town, keep the region it sits in — which is exactly
+    # the behaviour this module had before city targeting existed. The town is
+    # remembered so the confirm card can name what it widened away from.
+    criteria.widened_from = list(criteria.cities)
+    criteria.cities = []
+    criteria.place_resolution = "region"
 
 
 def _mentions_signals(prompt: str) -> list[str]:

@@ -206,12 +206,26 @@ export function HuntFlow({
           <dl className="mt-2 space-y-1 text-[13px]">
             <Row label="Optika" value={result.lensName ?? "—"} />
             <Row
-              label="Región"
+              label={result.criteria.place_resolution === "city" ? "Mesto" : "Región"}
               value={
-                (result.criteria.region_labels as string[])?.join(", ") ||
-                "celé Slovensko"
+                result.criteria.place_resolution === "city"
+                  ? (result.criteria.city_labels as string[])?.join(", ")
+                  : (result.criteria.region_labels as string[])?.join(", ") ||
+                    "celé Slovensko"
               }
             />
+            {/* A search that widened has to say so. Naming a town that turned
+                out to hold too few companies quietly becomes a regional
+                search, and the person who typed the town needs to see that
+                before they spend credits on it. */}
+            {result.criteria.place_resolution === "region" &&
+              (result.criteria.widened_from_labels as string[])?.length > 0 && (
+                <p className="pt-0.5 text-[12px] text-muted">
+                  V meste{" "}
+                  {(result.criteria.widened_from_labels as string[]).join(", ")}{" "}
+                  nie je dosť neoslovených firiem — hľadá sa v celom kraji.
+                </p>
+              )}
             <Row
               label="Odvetvie"
               value={

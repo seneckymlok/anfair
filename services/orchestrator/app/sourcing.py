@@ -39,9 +39,11 @@ import logging
 import sys
 from datetime import date
 
+import asyncpg
 import httpx
 
 from .db import close_pool, get_pool
+from .taxonomy import fold
 
 log = logging.getLogger("anfair.sourcing")
 
@@ -95,8 +97,10 @@ def keep(detail: dict) -> bool:
 def _as_date(value) -> date | None:
     """The register writes dates as YYYY-MM-DD, and sometimes not at all.
 
-    An unparseable date is dropped rather than guessed at: register_updated_on
-    is a ranking signal, and a wrong one silently reorders every queue."""
+    An unparseable date is dropped rather than guessed at. `established_on` is
+    the one that will eventually matter — it is the only age signal that
+    varies, and the band evidence is too thin (n=150) to rank on until the
+    backfill has populated it pool-wide."""
     if not value:
         return None
     try:
@@ -112,12 +116,18 @@ def to_row(detail: dict) -> tuple:
     away; none of it costs a fetch. What stays thrown away is the statutory
     body — those are people's home addresses, and the same rule holds here as
     everywhere else in this codebase."""
+    city = detail.get("mesto")
     return (
         detail["ico"],
         detail["nazovUJ"],
         detail.get("skNace"),
         detail.get("kraj"),
-        detail.get("mesto"),
+        city,
+        # Folded here rather than in SQL so the city filter compares two
+        # strings produced by one function. The register answers "Bratislava -
+        # mestská časť Nové Mesto", the prompt says "bratislava", and only a
+        # prefix match over a common folding joins them. See 0036.
+        fold(city) if city else None,
         detail.get("ulica"),
         detail.get("psc"),
         detail.get("okres"),
@@ -134,11 +144,11 @@ def to_row(detail: dict) -> tuple:
 
 _UPSERT = """
 insert into companies
-  (country, ico, name, nace_code, region, municipality, street, postal_code,
-   district, legal_form, established_on, register_updated_on, org_size,
-   source, raw)
-values ('SK', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-        'registeruz_ingest', $13)
+  (country, ico, name, nace_code, region, municipality, municipality_folded,
+   street, postal_code, district, legal_form, established_on,
+   register_updated_on, org_size, source, raw)
+values ('SK', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+        'registeruz_ingest', $14)
 on conflict (country, ico) do update
   set name                = excluded.name,
       nace_code           = excluded.nace_code,
@@ -146,6 +156,8 @@ on conflict (country, ico) do update
       -- coalesce, not overwrite: a later pass that happens to return a null
       -- city must not erase one an earlier pass established.
       municipality        = coalesce(excluded.municipality, companies.municipality),
+      municipality_folded = coalesce(excluded.municipality_folded,
+                                     companies.municipality_folded),
       street              = coalesce(excluded.street, companies.street),
       postal_code         = coalesce(excluded.postal_code, companies.postal_code),
       district            = coalesce(excluded.district, companies.district),
@@ -157,6 +169,42 @@ on conflict (country, ico) do update
       raw                 = companies.raw || excluded.raw,
       updated_at          = now()
 """
+
+
+async def _write_page(pool, batch: list[tuple], cursor_key: str, last_id: int):
+    """One page's companies and the cursor behind them, retried on a dropped
+    connection.
+
+    The same argument `_get` makes about HTTP applies to the database, and the
+    backfill is what makes it worth acting on: a full sweep is thousands of
+    page writes spread over hours against a database on another continent, so
+    a connection closed underneath one of them stops being bad luck and starts
+    being arithmetic.
+
+    Not written in response to a real blip -- the run that prompted it died
+    because the local Docker daemon stopped, which no retry would have
+    survived. It is here because the failure mode is cheap to cover and the
+    alternative is an unattended job that needs a human per dropped socket.
+    Three attempts, then give up: the cursor is committed page by page, so the
+    next scheduled tick resumes from the last good page rather than restarting
+    the sweep."""
+    delay = 1.0
+    for attempt in range(1, 4):
+        try:
+            if batch:
+                await pool.executemany(_UPSERT, batch)
+            await pool.execute(
+                """update sourcing_state
+                   set last_id = $2, updated_at = now() where key = $1""",
+                cursor_key, last_id,
+            )
+            return
+        except (asyncpg.PostgresConnectionError, ConnectionError, OSError) as exc:
+            if attempt == 3:
+                raise
+            log.warning("page write failed (%s), retry %d", exc, attempt)
+            await asyncio.sleep(delay)
+            delay *= 2
 
 
 async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
@@ -266,16 +314,9 @@ async def ingest(unit_count: int = 200, lane: str = "recent") -> dict:
                 if keep(detail):
                     batch.append(to_row(detail))
 
-            if batch:
-                await pool.executemany(_UPSERT, batch)
-                kept += len(batch)
-
             last_id = ids[-1]
-            await pool.execute(
-                """update sourcing_state
-                   set last_id = $2, updated_at = now() where key = $1""",
-                cursor_key, last_id,
-            )
+            await _write_page(pool, batch, cursor_key, last_id)
+            kept += len(batch)
             if not page.get("existujeDalsieId"):
                 break
             if backfill and last_id >= UNIT_CEILING:
