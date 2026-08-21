@@ -25,6 +25,7 @@ import os
 import pathlib
 from datetime import date
 
+import httpx
 import pytest
 
 os.environ["ANFAIR_RUN_WORKER"] = "0"
@@ -243,3 +244,30 @@ def test_the_module_no_longer_carries_a_unit_floor():
     """0035's actual deliverable. Named explicitly because the constant is
     what a well-meaning throughput fix would put back."""
     assert not hasattr(sourcing, "MODERN_UNIT_FLOOR")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listing_ends_the_pass_instead_of_killing_it(monkeypatch):
+    """The backfill is ~26 000 listing fetches over hours, and the register
+    stalls for a second at a time under load. `_get` already retries three
+    times; when those are exhausted the pass has to stop, not raise.
+
+    This is not hypothetical. A full sweep died at cursor 9 000 on exactly
+    this -- three consecutive ReadErrors on one listing -- and took the
+    remaining 2.6 million ids with it. The cursor is committed page by page,
+    so ending the pass costs the page in flight and nothing else.
+
+    The backfill lane deliberately: it only reads its cursor row, so a test
+    that fails on the first call cannot move a real lane's position."""
+    async def _dead(client, path, **params):
+        raise httpx.ReadError("connection died mid-response")
+
+    monkeypatch.setattr(sourcing, "_get", _dead)
+    result = await sourcing.ingest(100, "backfill")
+
+    assert result["interrupted"] is True
+    assert result["units_seen"] == 0
+    # Not marked finished. A pass that stopped early must never look like a
+    # sweep that reached the ceiling, or the lane goes idle forever short.
+    assert result["complete"] is False
+    await sourcing.close_pool()

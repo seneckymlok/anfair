@@ -282,15 +282,39 @@ async def ingest(unit_count: int = 200, lane: str = "recent") -> dict:
     transport = httpx.AsyncHTTPTransport(retries=2)
     limits = httpx.Limits(max_connections=_CONCURRENCY)
     seen = kept = 0
+    # Whether the pass ended on a failed listing rather than on its own terms.
+    # Reported rather than raised, so the scheduler records a short pass
+    # instead of a stack trace.
+    interrupted = False
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(20.0), transport=transport, limits=limits
     ) as client:
         while seen < unit_count:
-            page = await _get(
-                client, "uctovne-jednotky",
-                **{"zmenene-od": since, "max-zaznamov": 100,
-                   "pokracovat-za-id": last_id},
-            )
+            # Exhausting _get's retries here ends the pass; it does not fail
+            # it. The page fetch is the one call in this loop with no
+            # tolerance built around it -- a detail that dies is skipped by
+            # return_exceptions below, but a listing that dies used to take
+            # the process down with a traceback.
+            #
+            # That is the wrong trade for this lane. The backfill is ~26 000
+            # page fetches over hours, so a run of three failures is
+            # arithmetic rather than misfortune, and the register does stall
+            # for a second at a time under load. The cursor is committed page
+            # by page, so stopping here costs nothing: the next tick resumes
+            # from the last good page. Crashing costs the rest of the sweep.
+            try:
+                page = await _get(
+                    client, "uctovne-jednotky",
+                    **{"zmenene-od": since, "max-zaznamov": 100,
+                       "pokracovat-za-id": last_id},
+                )
+            except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                log.warning(
+                    "listing failed at cursor %d (%s); ending pass, "
+                    "next run resumes here", last_id, exc,
+                )
+                interrupted = True
+                break
             ids = page.get("id") or []
             if not ids:
                 break
@@ -324,7 +348,8 @@ async def ingest(unit_count: int = 200, lane: str = "recent") -> dict:
 
     complete = backfill and last_id >= UNIT_CEILING
     return {"units_seen": seen, "companies_kept": kept,
-            "cursor": last_id, "lane": lane, "complete": complete}
+            "cursor": last_id, "lane": lane, "complete": complete,
+            "interrupted": interrupted}
 
 
 if __name__ == "__main__":
