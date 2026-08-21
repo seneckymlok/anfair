@@ -92,7 +92,13 @@ order by
      where a.country = c.country and a.winner_ico = c.ico
        and a.publication_date >= current_date - 180) desc nulls last,
   (coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc,
-  c.site_signals_at nulls first
+  -- `site_signals_at nulls first` is this pass's own queue discipline --
+  -- never graded outranks graded-but-stale -- so it keeps its place. Unlike
+  -- dispatch and enrichment there was no `updated_at` here to replace; pool
+  -- age is *added* below it, to break the ties it leaves, which the 0035
+  -- backfill made numerous.
+  c.site_signals_at nulls first,
+  c.created_at asc
 limit $1
 """
 

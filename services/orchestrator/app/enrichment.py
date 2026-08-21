@@ -49,7 +49,10 @@ where c.website_checked_at is null
 order by
   won_award desc,
   (coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc,
-  c.updated_at desc
+  -- Oldest in the pool first, so the backfill queues behind the companies
+  -- already here rather than ahead of them. See dispatch.select_candidates
+  -- for why datumPoslednejUpravy could not be the signal it looked like.
+  c.created_at asc
 limit $1
 """
 

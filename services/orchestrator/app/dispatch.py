@@ -226,7 +226,20 @@ async def select_candidates(
         "(c.website_url is not null) desc",
         "(coalesce((c.raw->>'statement_count')::int, 0) >= 2) desc",
         "(c.website_checked_at is null) desc",
-        "c.updated_at desc",
+        # Oldest in the pool first. `updated_at desc` was here and is import
+        # recency: once 0035 let the backfill walk the pre-2010 backlog, it
+        # would have put whichever 1994 shells were imported last night at the
+        # front of every queue. Sorting the other way fixes that outright --
+        # the backfill adds depth *behind* the existing pool instead of ahead
+        # of it -- and needs no signal to do it.
+        #
+        # datumPoslednejUpravy was the intended fix and cannot be used:
+        # sampled across all five id bands, 122 of 122 companies carry the
+        # same 2026-07 stamp. It is a register-wide maintenance date, not a
+        # record of company activity, so ranking on it is ranking on a
+        # constant. It is still persisted -- it costs nothing and may diverge
+        # later -- but nothing reads it.
+        "c.created_at asc",
     ])
 
     rows = await db.fetch(

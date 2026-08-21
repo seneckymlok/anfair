@@ -1,4 +1,4 @@
-"""SOURCE gear: capped registeruz.sk ingest -> the companies pool.
+"""SOURCE gear: registeruz.sk ingest -> the companies pool.
 
 Enumerates accounting units via uctovne-jednotky paging (pokracovat-za-id
 cursor, persisted in sourcing_state), pulls each unit's detail, keeps active
@@ -7,16 +7,37 @@ them as companies rows tagged source='registeruz_ingest'. Those rows are what
 "propose targets" draws from — Anfair bringing its own targets instead of
 waiting for pasted ones.
 
+Two lanes, because they answer different questions and must not block each
+other on one cursor:
+
+  BACKFILL walks 0 -> UNIT_CEILING once, with zmenene-od set so early it
+  matches every unit, and then goes idle forever. This is the pool's depth.
+
+  RECENT asks what the parameter is actually for: units changed since the last
+  successful pass, so new registrations and updates keep arriving. This is the
+  pool's freshness.
+
+There used to be a single cursor with an embedded 2024-01-01 window and a
+1 750 000 floor beneath it, on the reasoning that older units are dissolved
+shells. Measured, that is not true — website rates by band are 18.0% / 14.0% /
+12.0% oldest to newest (n=50 each, real website_discovery runs), which at that
+sample size means the bands are indistinguishable rather than that old is
+better. Either reading leaves the floor unjustified: it was discarding roughly
+250 000 companies to buy throughput. The backfill lane buys the same throughput
+without the discarding. See migration 0035.
+
 Twelve concurrent detail fetches with connect retries, and one batched
 write per page: the round trips to a database on another continent cost
-more than every fetch on the page put together.
+more than every fetch on the page put together. Measured at 372 ids/s in the
+dense bands, 221 in the sparse high band.
 
-Run:  ./.venv/bin/python -m app.sourcing [unit_count]
+Run:  ./.venv/bin/python -m app.sourcing [unit_count] [backfill|recent]
 """
 
 import asyncio
 import logging
 import sys
+from datetime import date
 
 import httpx
 
@@ -25,27 +46,117 @@ from .db import close_pool, get_pool
 log = logging.getLogger("anfair.sourcing")
 
 CRUZ = "https://www.registeruz.sk/cruz-public/api"
-# Enumerating from unit id 0 walks 1991-vintage companies — a pool of corpses
-# (first live hunts surfaced firms in liquidation with no website and no
-# filings). Recently-*changed* units are companies actively filing today.
-# The cursor key carries the window so changing SINCE restarts cleanly instead
-# of resuming an enumeration with different semantics.
-SINCE = "2024-01-01"
-CURSOR_KEY = f"registeruz_units_{SINCE}"
-# Unit ids are handed out chronologically, and everything below this belongs to
-# companies registered in the early 1990s: mostly dissolved, rarely filing, and
-# almost never holding a website. A fresh database starts its cursor at zero and
-# would spend its first thousand pages walking them, which is exactly what the
-# production deployment did on its first night (10 companies kept out of 500
-# units seen). Starting inside the modern band is not a filter, it is a
-# starting line.
-MODERN_UNIT_FLOOR = 1_750_000
+
+# The backfill lane's finishing line, found by binary search on the paging
+# cursor. Ids are handed out chronologically and the register keeps issuing
+# them, so this is a floor on the true ceiling, not a constant of nature —
+# the recent lane is what covers everything issued after it.
+UNIT_CEILING = 2_607_441
+# Early enough to match every unit ever registered. The parameter is required;
+# this is how you say "no window" in its vocabulary.
+BACKFILL_SINCE = "1900-01-01"
+# Where the recent lane starts on a database that has never run it. Wide
+# enough to heal a long outage, narrow enough not to re-walk the register.
+RECENT_COLD_START = "2024-01-01"
+
+BACKFILL_CURSOR = "registeruz_backfill"
+RECENT_CURSOR = "registeruz_recent"
+# The pre-0035 cursor, left in place and unread. Reverting this file restores
+# the old behaviour with its enumeration position intact.
+LEGACY_CURSOR = "registeruz_units_2024-01-01"
+
 # Measured against the live API: 4 concurrent detail fetches move ~7 companies
 # a second, 16 move ~13. Twelve takes most of that gain while staying a
-# reasonable neighbour to somebody's public service.
+# reasonable neighbour to somebody's public service. Unchanged by the widening
+# — the backfill runs *longer*, never faster.
 _CONCURRENCY = 12
 _KEEP_FORMS = {"112", "121"}  # s.r.o., a.s. — the shell-company filter
 _DEAD_MARKERS = ("v likvidácii", "v konkurze")
+
+
+def keep(detail: dict) -> bool:
+    """Whether this unit belongs in the pool.
+
+    Deliberately says nothing about the unit's id. Age was never part of this
+    decision and the band measurements say it should not become part of it:
+    what disqualifies a company is being dissolved, being the wrong legal
+    form, or having no name to write to — all of which the detail states
+    outright."""
+    name = detail.get("nazovUJ") or ""
+    return bool(
+        detail.get("pravnaForma") in _KEEP_FORMS
+        and detail.get("ico")
+        and name
+        and not detail.get("datumZrusenia")
+        and not any(m in name.lower() for m in _DEAD_MARKERS)
+    )
+
+
+def _as_date(value) -> date | None:
+    """The register writes dates as YYYY-MM-DD, and sometimes not at all.
+
+    An unparseable date is dropped rather than guessed at: register_updated_on
+    is a ranking signal, and a wrong one silently reorders every queue."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def to_row(detail: dict) -> tuple:
+    """One detail response -> the tuple the upsert below takes.
+
+    Every field here was already in the response and already being thrown
+    away; none of it costs a fetch. What stays thrown away is the statutory
+    body — those are people's home addresses, and the same rule holds here as
+    everywhere else in this codebase."""
+    return (
+        detail["ico"],
+        detail["nazovUJ"],
+        detail.get("skNace"),
+        detail.get("kraj"),
+        detail.get("mesto"),
+        detail.get("ulica"),
+        detail.get("psc"),
+        detail.get("okres"),
+        detail.get("pravnaForma"),
+        _as_date(detail.get("datumZalozenia")),
+        _as_date(detail.get("datumPoslednejUpravy")),
+        detail.get("velkostOrganizacie"),
+        # statement_count: how many financial statements this unit has filed —
+        # free from the detail we already fetched. Selection ranks 2+ (growth
+        # is measurable) above unknowns.
+        {"statement_count": len(detail.get("idUctovnychZavierok") or [])},
+    )
+
+
+_UPSERT = """
+insert into companies
+  (country, ico, name, nace_code, region, municipality, street, postal_code,
+   district, legal_form, established_on, register_updated_on, org_size,
+   source, raw)
+values ('SK', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+        'registeruz_ingest', $13)
+on conflict (country, ico) do update
+  set name                = excluded.name,
+      nace_code           = excluded.nace_code,
+      region              = excluded.region,
+      -- coalesce, not overwrite: a later pass that happens to return a null
+      -- city must not erase one an earlier pass established.
+      municipality        = coalesce(excluded.municipality, companies.municipality),
+      street              = coalesce(excluded.street, companies.street),
+      postal_code         = coalesce(excluded.postal_code, companies.postal_code),
+      district            = coalesce(excluded.district, companies.district),
+      legal_form          = coalesce(excluded.legal_form, companies.legal_form),
+      established_on      = coalesce(excluded.established_on, companies.established_on),
+      register_updated_on = coalesce(excluded.register_updated_on,
+                                     companies.register_updated_on),
+      org_size            = coalesce(excluded.org_size, companies.org_size),
+      raw                 = companies.raw || excluded.raw,
+      updated_at          = now()
+"""
 
 
 async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
@@ -72,20 +183,52 @@ async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
     raise RuntimeError("unreachable")
 
 
-async def ingest(unit_count: int = 200) -> dict:
+async def ingest(unit_count: int = 200, lane: str = "recent") -> dict:
+    """Walk `unit_count` units of one lane and upsert what belongs in the pool.
+
+    The two lanes differ only in which cursor they carry and which window they
+    ask for; the keep/drop and the write are identical, because a company is
+    not more or less worth having depending on which pass found it."""
+    if lane not in ("backfill", "recent"):
+        raise ValueError(f"unknown lane {lane!r}")
+    backfill = lane == "backfill"
+    cursor_key = BACKFILL_CURSOR if backfill else RECENT_CURSOR
+
     pool = await get_pool()
-    last_id = await pool.fetchval(
+    # xmax = 0 distinguishes the row we just created from one that already
+    # existed. It matters: a fresh row's updated_at defaults to now(), so
+    # without this the recent lane on a new database would ask for units
+    # "changed since today" and cold-start into an empty answer.
+    row = await pool.fetchrow(
         """insert into sourcing_state (key) values ($1)
            on conflict (key) do update set key = excluded.key
-           returning last_id""",
-        CURSOR_KEY,
+           returning last_id, updated_at, (xmax = 0) as created""",
+        cursor_key,
     )
-    if last_id < MODERN_UNIT_FLOOR:
-        log.info(
-            "cursor %d is below the modern band; starting at %d",
-            last_id, MODERN_UNIT_FLOOR,
+    last_id = row["last_id"]
+
+    if backfill and last_id >= UNIT_CEILING:
+        # Done, and staying done. The recent lane covers everything issued
+        # after the ceiling, so there is nothing here to resume.
+        log.info("backfill complete at cursor %d; nothing to do", last_id)
+        return {"units_seen": 0, "companies_kept": 0,
+                "cursor": last_id, "lane": lane, "complete": True}
+
+    if backfill:
+        since = BACKFILL_SINCE
+    else:
+        # Units changed since this lane last ran. A first run has no previous
+        # pass to date from, so it cold-starts wide; every run after that asks
+        # only for what has moved. The cursor restarts at zero each pass
+        # because "changed since yesterday" is a short list to walk from the
+        # top, not an enumeration to resume — the row's value only survives to
+        # let a pass interrupted mid-list pick up where it stopped.
+        prior = row["updated_at"]
+        since = (
+            RECENT_COLD_START if row["created"] or not prior
+            else prior.date().isoformat()
         )
-        last_id = MODERN_UNIT_FLOOR
+        last_id = 0
 
     gate = asyncio.Semaphore(_CONCURRENCY)
     transport = httpx.AsyncHTTPTransport(retries=2)
@@ -97,7 +240,7 @@ async def ingest(unit_count: int = 200) -> dict:
         while seen < unit_count:
             page = await _get(
                 client, "uctovne-jednotky",
-                **{"zmenene-od": SINCE, "max-zaznamov": 100,
+                **{"zmenene-od": since, "max-zaznamov": 100,
                    "pokracovat-za-id": last_id},
             )
             ids = page.get("id") or []
@@ -120,59 +263,35 @@ async def ingest(unit_count: int = 200) -> dict:
                 if isinstance(detail, Exception):
                     continue
                 seen += 1
-                name = detail.get("nazovUJ") or ""
-                if (
-                    detail.get("pravnaForma") in _KEEP_FORMS
-                    and detail.get("ico")
-                    and name
-                    and not detail.get("datumZrusenia")
-                    and not any(m in name.lower() for m in _DEAD_MARKERS)
-                ):
-                    # statement_count: how many financial statements this unit
-                    # has filed — free from the detail we already fetched.
-                    # Selection ranks 2+ (growth is measurable) above unknowns.
-                    hints = {
-                        "statement_count": len(
-                            detail.get("idUctovnychZavierok") or []
-                        )
-                    }
-                    batch.append((
-                        detail["ico"], detail["nazovUJ"],
-                        detail.get("skNace"), detail.get("kraj"), hints,
-                    ))
+                if keep(detail):
+                    batch.append(to_row(detail))
 
             if batch:
-                await pool.executemany(
-                    """insert into companies
-                         (country, ico, name, nace_code, region, source, raw)
-                       values ('SK', $1, $2, $3, $4, 'registeruz_ingest', $5)
-                       on conflict (country, ico) do update
-                         set name = excluded.name,
-                             nace_code = excluded.nace_code,
-                             region = excluded.region,
-                             raw = companies.raw || excluded.raw,
-                             updated_at = now()""",
-                    batch,
-                )
+                await pool.executemany(_UPSERT, batch)
                 kept += len(batch)
 
             last_id = ids[-1]
             await pool.execute(
                 """update sourcing_state
                    set last_id = $2, updated_at = now() where key = $1""",
-                CURSOR_KEY, last_id,
+                cursor_key, last_id,
             )
             if not page.get("existujeDalsieId"):
                 break
+            if backfill and last_id >= UNIT_CEILING:
+                break
 
-    return {"units_seen": seen, "companies_kept": kept, "cursor": last_id}
+    complete = backfill and last_id >= UNIT_CEILING
+    return {"units_seen": seen, "companies_kept": kept,
+            "cursor": last_id, "lane": lane, "complete": complete}
 
 
 if __name__ == "__main__":
     count = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+    which = sys.argv[2] if len(sys.argv) > 2 else "recent"
 
     async def main():
-        result = await ingest(count)
+        result = await ingest(count, which)
         print(result)
         await close_pool()
 

@@ -1,9 +1,10 @@
 """The clock. Runs the standing work nobody is present to trigger.
 
-Five jobs, each with its own cadence: pull the day's contract awards, widen
-the company pool, look up websites for companies nobody has asked about yet,
-grade those websites so selection can rank on evidence instead of guessing,
-and sweep every active watch for companies that just became worth writing to.
+Six jobs, each with its own cadence: pull the day's contract awards, widen
+the company pool, walk the historical backlog behind it, look up websites for
+companies nobody has asked about yet, grade those websites so selection can
+rank on evidence instead of guessing, and sweep every active watch for
+companies that just became worth writing to.
 
 Two properties matter more than the loop itself.
 
@@ -36,6 +37,13 @@ TICK_SECONDS = 60
 # Paired with the three-hour cadence in 0027 that is ~5 000 companies a day,
 # which walks the whole 2024-onward band in about a month.
 POOL_GROWTH_UNITS = 3000
+# The backfill lane's slice per tick. 0035 removed the unit-id floor that was
+# discarding ~250k pre-2010 companies, leaving a 0 -> 2 607 441 backlog to
+# walk. Whole in one sitting is 4-8h of continuous traffic against somebody's
+# public service; this is the same twelve concurrent fetches spread over
+# several nights instead. The lane no-ops once its cursor passes the ceiling,
+# so the job costs one cheap query a tick forever after.
+POOL_BACKFILL_UNITS = 8000
 # The award feed only needs the days since the last successful pull, but a
 # wider window is nearly free and heals a few missed days after downtime.
 TED_WINDOW_DAYS = 7
@@ -61,7 +69,13 @@ async def _ted_ingest() -> dict:
 
 
 async def _pool_growth() -> dict:
-    return await sourcing.ingest(unit_count=POOL_GROWTH_UNITS)
+    """Freshness: units the register has changed since this lane last ran."""
+    return await sourcing.ingest(unit_count=POOL_GROWTH_UNITS, lane="recent")
+
+
+async def _pool_backfill() -> dict:
+    """Depth: the historical backlog, once, then idle forever."""
+    return await sourcing.ingest(unit_count=POOL_BACKFILL_UNITS, lane="backfill")
 
 
 async def _watch_sweep() -> dict:
@@ -79,6 +93,7 @@ async def _pool_prequalify() -> dict:
 JOBS = {
     "ted_ingest_sk": _ted_ingest,
     "pool_growth": _pool_growth,
+    "pool_backfill": _pool_backfill,
     "watch_sweep": _watch_sweep,
     "website_prefetch": _website_prefetch,
     "pool_prequalify": _pool_prequalify,

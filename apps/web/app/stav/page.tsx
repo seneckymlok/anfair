@@ -131,7 +131,7 @@ export default async function StatusPage() {
           <Stat
             label="Firiem celkom"
             value={pool.total ?? 0}
-            hint={`${NUM.format(pool.touched_today ?? 0)} pribudlo alebo sa zmenilo za 24 h`}
+            hint={`${NUM.format(pool.touched_today ?? 0)} pribudlo za 24 h`}
           />
           <Stat
             label="S overeným webom"
@@ -144,11 +144,16 @@ export default async function StatusPage() {
             hint="bez neho ich filter podľa odvetvia nenájde"
           />
         </div>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <Stat
             label="S dvomi a viac závierkami"
             value={pool.with_statements ?? 0}
             hint="pri týchto sa dá rast vôbec zmerať"
+          />
+          <Stat
+            label="S mestom"
+            value={pool.with_city ?? 0}
+            hint="dopĺňa sa spätne, register ho posielal vždy"
           />
           <Stat
             label="Z výhier zákaziek"

@@ -449,7 +449,13 @@ async def stats(identity: Identity = Depends(get_identity)):
                   count(*) filter (where source = 'ted_award') from_awards,
                   count(*) filter (where (raw->>'statement_count')::int >= 2)
                     with_statements,
-                  count(*) filter (where updated_at >= now() - interval '24 hours')
+                  count(*) filter (where municipality is not null) with_city,
+                  -- Rows *created* in the last day, not rows touched. The
+                  -- 0035 backfill re-upserts existing companies to fill in
+                  -- their address, stamping updated_at on every one, so
+                  -- "touched" would read six figures on a backfill night and
+                  -- mean nothing about whether the pool is still growing.
+                  count(*) filter (where created_at >= now() - interval '24 hours')
                     touched_today
            from companies"""
     )
