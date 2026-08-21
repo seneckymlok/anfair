@@ -167,16 +167,32 @@ async def test_a_town_with_enough_companies_holds():
     await close_pool()
 
 
+async def _thicker_than(pool, org, cities, regions) -> int:
+    """A target count the town provably cannot fill.
+
+    Not a literal, deliberately. The pool is real and growing -- the backfill
+    adds Poprad companies by the hour -- so "a hunt for three" stopped being
+    more than the town holds somewhere between 19 000 and 60 000 rows, and the
+    test silently became an assertion about pool size instead of about the
+    widening rule. Counting first keeps it about the rule at any pool size."""
+    from app.dispatch import count_matching
+    have = await count_matching(pool, org, "SK", [], regions=regions,
+                                cities=cities)
+    return have + 5
+
+
 @pytest.mark.asyncio
 async def test_a_town_too_thin_widens_to_its_region():
-    """One Poprad company, a hunt for three. Someone asking for three leads
-    "v Poprade" means the area, so the region carries it -- and the criteria
-    say so rather than reporting a town search that did not happen."""
+    """More leads than Poprad holds. Someone asking for more than the town has
+    means the area, so the region carries it -- and the criteria say so rather
+    than reporting a town search that did not happen."""
     pool = await get_pool()
     await _seed(pool)
+    org = await _org(pool)
+    count = await _thicker_than(pool, org, ["poprad"], ["SK041"])
     criteria = clarify.Criteria(_Req(), region_codes=["SK041"],
-                                cities=["poprad"], count=3)
-    await clarify.resolve_place(pool, await _org(pool), criteria)
+                                cities=["poprad"], count=count)
+    await clarify.resolve_place(pool, org, criteria)
     assert criteria.place_resolution == "region"
     assert criteria.cities == []
     assert criteria.region_codes == ["SK041"]
@@ -220,9 +236,12 @@ async def test_the_city_filter_never_widens_past_what_was_asked():
     region too and quietly go nationwide."""
     pool = await get_pool()
     await _seed(pool)
-    criteria = clarify.Criteria(_Req(), region_codes=["SK041"],
-                                cities=["poprad"], count=99)
-    await clarify.resolve_place(pool, await _org(pool), criteria)
+    org = await _org(pool)
+    criteria = clarify.Criteria(
+        _Req(), region_codes=["SK041"], cities=["poprad"],
+        count=await _thicker_than(pool, org, ["poprad"], ["SK041"]),
+    )
+    await clarify.resolve_place(pool, org, criteria)
     assert criteria.region_codes == ["SK041"]
     await pool.execute("delete from companies where ico like '6000009%'")
     await close_pool()

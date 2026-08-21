@@ -26,7 +26,7 @@ import asyncio
 import logging
 import time
 
-from . import enrichment, prequalify, procurement, sourcing, watches
+from . import domains, enrichment, prequalify, procurement, sourcing, watches
 from .db import close_pool, get_pool
 
 log = logging.getLogger("anfair.scheduler")
@@ -78,6 +78,20 @@ async def _pool_backfill() -> dict:
     return await sourcing.ingest(unit_count=POOL_BACKFILL_UNITS, lane="backfill")
 
 
+async def _domain_index_refresh() -> dict:
+    """The .sk domain file, folded into the index it backs."""
+    return await domains.refresh_index()
+
+
+async def _domain_match() -> dict:
+    """Offer the index to companies that still have no website.
+
+    Runs hourly against a daily file on purpose: the input that changes is the
+    pool, not the file. The backfill adds companies continuously and each new
+    batch has never been shown the index."""
+    return await domains.match_pool()
+
+
 async def _watch_sweep() -> dict:
     return await watches.sweep()
 
@@ -94,6 +108,8 @@ JOBS = {
     "ted_ingest_sk": _ted_ingest,
     "pool_growth": _pool_growth,
     "pool_backfill": _pool_backfill,
+    "domain_index_refresh": _domain_index_refresh,
+    "domain_match": _domain_match,
     "watch_sweep": _watch_sweep,
     "website_prefetch": _website_prefetch,
     "pool_prequalify": _pool_prequalify,

@@ -1,0 +1,209 @@
+"""The domain index: what it parses, what it refuses, and what it never says.
+
+Three properties, and the last is the one that protects the product.
+
+The parse must survive the file changing shape. The header is found by its
+text, not its line number, so a preamble that grows by one line cannot shift
+every field by one and quietly write nonsense into the index.
+
+The refresh must refuse a bad download. A truncated file or an error page
+served with a 200 would otherwise overwrite a good index with a worse one, and
+the index is only useful because it is complete.
+
+And a match is never a website. Name-slug matching is 90.6% precise, so about
+one proposal in eleven belongs to a different company that slugs the same way.
+Writing that into `website_url` would corrupt the one column the whole product
+reads, silently, because a wrong domain still fetches and still grades. The
+proposal lands in `website_candidate` and only prequalify's existing homepage
+fetch can promote it.
+
+The registrant column is asserted absent rather than merely unused: it is
+personal data for the 235 574 registrants holding a single domain, and "we do
+not select it" is a weaker claim than "it is not there".
+"""
+
+import os
+import uuid
+
+import pytest
+
+os.environ["ANFAIR_RUN_WORKER"] = "0"
+
+from app import domains  # noqa: E402
+from app.db import close_pool, get_pool  # noqa: E402
+
+# A file in the real shape: six comment lines, the column header, then rows.
+_FILE = """\
+-- Generovany dna / Generated on: 21.08.2026
+-- domains.txt - zoznam registrovanych domen v zivom stave
+-- domena - nazov domeny / domain name
+-- ID reg - Identifikator registratora domeny / Registrar identifier
+-- ID drzitela - Identifikator drzitela domeny / Registrant identifier
+-- NS - NS zaznamy pre domenu oddelene ciarkou / NS domain records comma separated
+domena;ID reg;ID drzitela;NS;datum exspiracie
+eset.sk;WEBG-0001;ESET-0001-3959;dns1.p04.nsone.net,dns2.p04.nsone.net;21.09.2026
+mala.sk;MIRO-0433;H1018923;ns.websupport.sk,ns2.websupport.sk;05.10.2027
+bezdatumu.sk;HILB-0001;H1325905;ns.qxp.sk;nedatum
+"""
+
+
+# ── parsing ─────────────────────────────────────────────────────────────────
+
+def test_the_rows_parse_into_domain_expiry_provider():
+    rows = domains.parse(_FILE)
+    assert len(rows) == 3
+    assert rows[0][0] == "eset.sk"
+    assert rows[0][1].isoformat() == "2026-09-21"
+    assert rows[0][2] == "nsone.net"
+
+
+def test_the_registrant_column_never_survives_the_parse():
+    """The one place in this process where it exists is the split. Every
+    registrant identifier in the fixture is asserted gone, because "we do not
+    store it" has to be a property of the data, not of the SQL."""
+    parsed = repr(domains.parse(_FILE))
+    for registrant in ("ESET-0001-3959", "H1018923", "H1325905"):
+        assert registrant not in parsed
+    for registrar in ("WEBG-0001", "MIRO-0433", "HILB-0001"):
+        assert registrar not in parsed
+
+
+def test_an_unparseable_expiry_is_dropped_rather_than_guessed():
+    """The expiry drives a timing signal; a guessed date would put a company
+    in the ninety-day window on a day nobody chose."""
+    rows = {r[0]: r for r in domains.parse(_FILE)}
+    assert rows["bezdatumu.sk"][1] is None
+
+
+def test_the_header_is_found_by_its_text_not_its_line_number():
+    """A preamble that grows by a line must not shift every field by one."""
+    extra = _FILE.replace(
+        "-- Generovany dna", "-- Nova poznamka od SK-NIC\n-- Generovany dna", 1
+    )
+    assert domains.parse(extra) == domains.parse(_FILE)
+
+
+def test_a_file_without_the_header_is_refused():
+    """An error page served with a 200 parses to zero rows and would otherwise
+    look like an empty day."""
+    with pytest.raises(ValueError):
+        domains.parse("<html><body>503</body></html>")
+
+
+@pytest.mark.parametrize("ns,expected", [
+    ("ns.websupport.sk,ns2.websupport.sk", "websupport.sk"),
+    ("dorthy.ns.cloudflare.com,walt.ns.cloudflare.com", "cloudflare.com"),
+    ("", None),
+    ("localhost", None),
+])
+def test_the_provider_reduces_to_one_apex(ns, expected):
+    """Two nameservers at one provider are one provider: 35.9% of the file
+    sits behind websupport alone, which is only visible once the individual
+    hostnames collapse."""
+    assert domains.ns_provider(ns) == expected
+
+
+# ── the slug ────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name,expected", [
+    ("ESET, spol. s r.o.", "eset.sk"),
+    ("MÄSO PARÍŽEK, s.r.o.", "masoparizek.sk"),
+    ("IZOTOPCENTRUM, s.r.o.", "izotopcentrum.sk"),
+])
+def test_the_whole_name_folds_into_the_first_slug(name, expected):
+    assert domains.slugs(name)[0] == expected
+
+
+def test_the_first_token_alone_is_never_offered():
+    """The bug this rule exists to prevent. website_discovery offers the first
+    token because it then fetches the page and demands the ICO; this index has
+    no such gate at match time, and measured over 5 000 pool companies the
+    first-token stem matched 26.1% while 19.9% matched on nothing else --
+    centrum.sk for "Centrum duševného zdravia", real.sk for "REAL Pro
+    SERVICE". Handing those out is noise with a plausible shape."""
+    proposed = domains.slugs("Centrum duševného zdravia, s.r.o.")
+    assert "centrum.sk" not in proposed
+    assert domains.slugs("REAL Pro SERVICE, s.r.o.")[0] == "realproservice.sk"
+
+
+def test_a_name_that_folds_to_nothing_proposes_nothing():
+    assert domains.slugs("s.r.o.") == []
+    assert domains.slugs("") == []
+
+
+# ── the index, and what a match is allowed to claim ─────────────────────────
+
+@pytest.mark.asyncio
+async def test_a_short_file_is_refused_rather_than_written(monkeypatch):
+    """A truncated download must not overwrite a complete index: yesterday's
+    index is right far more often than a partial one."""
+    monkeypatch.setattr(domains, "parse", lambda text: [("a.sk", None, None)])
+
+    class _Resp:
+        text = "x"
+        def raise_for_status(self): pass
+
+    class _Client:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url): return _Resp()
+
+    monkeypatch.setattr(domains.httpx, "AsyncClient", lambda **kw: _Client())
+    with pytest.raises(ValueError, match="refusing to overwrite"):
+        await domains.refresh_index()
+
+
+@pytest.mark.asyncio
+async def test_a_match_is_a_candidate_and_never_a_website():
+    """The rule the whole design rests on. A proposal is stored where nothing
+    reads it as a fact; `website_url` stays null until something proves it."""
+    pool = await get_pool()
+    ico = "60000081"
+    domain = f"anfairtest{uuid.uuid4().hex[:8]}.sk"
+    slug = domain[:-3]
+    await pool.execute("delete from companies where ico = $1", ico)
+    await pool.execute(
+        """insert into companies (country, ico, name, source)
+           values ('SK', $1, $2, 'registeruz_ingest')""",
+        ico, f"{slug} s.r.o.",
+    )
+    await pool.execute(
+        "insert into domain_index (domain) values ($1) on conflict do nothing",
+        domain,
+    )
+
+    await domains.match_pool(limit=200_000)
+
+    row = await pool.fetchrow(
+        """select website_url, website_candidate, website_verification
+             from companies where ico = $1""",
+        ico,
+    )
+    assert row["website_candidate"] == domain
+    assert row["website_url"] is None, "a candidate must never become a website"
+    assert row["website_verification"] is None
+
+    await pool.execute("delete from companies where ico = $1", ico)
+    await pool.execute("delete from domain_index where domain = $1", domain)
+    await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_a_company_with_no_matching_domain_is_left_alone():
+    """An unmatched company is an honest state, not a gap to fill with the
+    closest thing available."""
+    pool = await get_pool()
+    ico = "60000082"
+    await pool.execute("delete from companies where ico = $1", ico)
+    await pool.execute(
+        """insert into companies (country, ico, name, source)
+           values ('SK', $1, $2, 'registeruz_ingest')""",
+        ico, f"nieconeexistuje{uuid.uuid4().hex[:10]} s.r.o.",
+    )
+    await domains.match_pool(limit=200_000)
+    row = await pool.fetchrow(
+        "select website_candidate from companies where ico = $1", ico
+    )
+    assert row["website_candidate"] is None
+    await pool.execute("delete from companies where ico = $1", ico)
+    await close_pool()

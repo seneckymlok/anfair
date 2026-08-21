@@ -78,8 +78,16 @@ async def test_tender_winners_are_checked_first(monkeypatch):
 
     # Relative order, not absolute position: the pool holds real companies
     # and this test is about the ranking rule, not about being alone in it.
+    #
+    # Which also means the batch cannot be assumed to reach both fixtures. The
+    # pool is now hundreds of thousands of companies deep, so a company with
+    # no award may simply sit past the limit -- and that is the ranking rule
+    # succeeding, not failing. Asserting `index(PLAIN)` outright made this
+    # test a function of pool size: it passed at 19k companies and broke at
+    # 60k, having tested nothing about ordering either time.
     await enrichment.prefetch_websites(limit=3000)
-    assert order.index(WINNER) < order.index(PLAIN), (
+    assert WINNER in order, "the tender winner must be reached at all"
+    assert PLAIN not in order or order.index(WINNER) < order.index(PLAIN), (
         "the tender winner must be reached before a company with no award"
     )
 
