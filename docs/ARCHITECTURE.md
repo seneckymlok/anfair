@@ -95,7 +95,8 @@ user types a prompt in apps/web
   -> POST /orchestrate (services/orchestrator)
   -> Orchestrator Agent (fast model, structured output) resolves { persona, region, industry, signals }
   -> a hunts row records the goal: "requested_count qualified leads"
-  -> ranked selection from the registry pool (known website first, then filers, then unknowns)
+  -> ranked selection from the company pool (known website first, then filers, then unknowns;
+     optionally narrowed to a region or a town -- see docs/POOL.md)
   -> scraper registry lookup: only scrapers matching persona + signals are selected
   -> jobs written to scrape_jobs, credits pre-checked and reserved per job
   -> workers execute jobs (registry pulls, website discovery, grading, ad-pixel detection)
