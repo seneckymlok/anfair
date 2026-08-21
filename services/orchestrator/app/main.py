@@ -235,11 +235,16 @@ async def clarify_route(
         or prior_regions
         or clarify._mentions_region(body.prompt)
     )
-    # No city *question* -- naming a town in the prompt narrows to it, and
-    # nothing else ever asks. Region was left unasked for the same reason
-    # (nationwide is the right default); a town is a narrowing the user
-    # volunteered, not a gap in what they said.
-    cities = prior_cities or clarify._mentions_city(body.prompt)
+    # Answer first, then the prompt. Naming a town in the prompt narrows to it
+    # without being asked; the question only exists for the case where no
+    # place was named at all and the industry is clustered enough that the
+    # choice changes the result (see clarify.CITY_CONCENTRATION). Region stays
+    # unasked either way -- nationwide is the right default for it.
+    cities = (
+        answers.get("city")
+        or prior_cities
+        or clarify._mentions_city(body.prompt)
+    )
     signals = answers.get("signals") or clarify._mentions_signals(body.prompt)
     nace = answers.get("industry") or list(lens_request.nace_prefixes or [])
     count = None

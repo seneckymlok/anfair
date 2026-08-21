@@ -275,6 +275,74 @@ async def _industry_options(db, org_id, regions: list[str]) -> list[dict]:
     ][:8]
 
 
+# When a town is worth asking about at all.
+#
+# Measured over the 40 NACE divisions holding 300+ pool companies: the share
+# of a division sitting in its three largest towns runs from 10.0% to 76.1%,
+# median 38.6%. Five divisions clear 60% -- film production (76.1%),
+# advertising (66.9%), business support (65.1%), real estate activities
+# (63.6%), publishing (62.4%) -- and those are the ones where naming a town
+# genuinely changes which companies a hunt sees. At the median it does not:
+# the industry is spread across the country and the question would be a form
+# field, which is what MAX_QUESTIONS exists to prevent.
+#
+# 50% would pull in eleven divisions and start asking about industries that
+# are only mildly clustered. 60% keeps the question rare, which is the whole
+# contract of this module.
+CITY_CONCENTRATION = 0.60
+_CITY_OPTIONS = 5
+
+
+async def _city_options(db, org_id, nace_prefixes: list[str]) -> list[dict]:
+    """The largest towns for this industry, when it has any.
+
+    Grouped by the same folded stems the filter matches on, so an option's
+    count is exactly what selecting it would return -- Bratislava's seventeen
+    boroughs collapse into one Bratislava, which is both the honest count and
+    the only readable one. The stems come from REGION_ALIASES as a parameter
+    rather than being written into the SQL, so the offer and the filter cannot
+    drift apart.
+
+    Returns [] when the industry is not concentrated enough to be worth a
+    question. The caller asks nothing in that case; nationwide remains the
+    default it has always been."""
+    if not nace_prefixes:
+        return []
+    nace = [f"{p.rstrip('%')}%" for p in nace_prefixes]
+    unclaimed = """
+          and c.country = 'SK' and c.nace_code like any($2)
+          and c.source in ('registeruz_ingest', 'ted_award')
+          and c.name !~* 'v likvid|v konkurz'
+          and not exists (select 1 from leads l
+                          where l.org_id = $1 and l.company_id = c.id)
+          and not exists (select 1 from do_not_contact d
+                          where d.org_id = $1 and d.company_id = c.id)
+    """
+    total = await db.fetchval(
+        f"select count(*) from companies c where true {unclaimed}",
+        org_id, nace,
+    )
+    if not total:
+        return []
+    rows = await db.fetch(
+        f"""select a.stem, count(*) n
+            from companies c
+            join unnest($3::text[]) a(stem)
+              on c.municipality_folded like a.stem || '%'
+            where true {unclaimed}
+            group by a.stem order by n desc""",
+        org_id, nace, list(REGION_ALIASES),
+    )
+    if not rows:
+        return []
+    if sum(r["n"] for r in rows[:3]) / total < CITY_CONCENTRATION:
+        return []
+    return [
+        {"value": r["stem"], "label": town_label(r["stem"]), "count": r["n"]}
+        for r in rows[:_CITY_OPTIONS]
+    ]
+
+
 async def _signal_options(db, org_id, regions: list[str], nace_prefixes: list[str]) -> list[dict]:
     """How many pool companies already show each signal, from the cheap priors
     prequalify records. These are priors, not verdicts — the count is what the
@@ -344,6 +412,29 @@ async def build_questions(
                 "id": "industry",
                 "header": "Odvetvie",
                 "question": "V ktorom odvetví má Anfair hľadať?",
+                "multi_select": True,
+                "options": options,
+            })
+
+    # A town is asked about only when three things hold at once: the prompt
+    # named no place (naming one already narrows, and re-asking would be a
+    # form field), the industry is known (concentration cannot be computed
+    # against an unknown one, so this never fires in the same pass that asks
+    # about industry), and that industry is genuinely clustered. See
+    # CITY_CONCENTRATION for what "clustered" was measured to mean.
+    if (
+        "city" not in answered
+        and not criteria.cities
+        and not regions
+        and nace
+        and not _mentions_region(prompt)
+    ):
+        options = await _city_options(db, org_id, nace)
+        if len(options) > 1:
+            questions.append({
+                "id": "city",
+                "header": "Mesto",
+                "question": "Zúžiť hľadanie na mesto?",
                 "multi_select": True,
                 "options": options,
             })
