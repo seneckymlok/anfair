@@ -24,7 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { SIGNAL_LABELS, STATUS_LABELS } from "@/lib/findings";
 import {
   IconCheck,
@@ -88,9 +88,18 @@ export function Library({
    * a lead's own folders both read from one source. */
   folderMembership: Record<string, string[]>;
 }) {
-  const router = useRouter();
   const params = useSearchParams();
-  const selectedId = params.get("lead");
+  // Selection is client state, seeded from the URL — not router state.
+  //
+  // It used to call router.replace(), which on a force-dynamic page re-runs the
+  // whole server component: the leads query with three joins, contacts,
+  // folders, folder items, the wallet, plus an auth round trip. Measured
+  // against the live book that is ~205ms of SQL over five round trips *per
+  // click*, before SSR and before the detail panel's own fetch — which is why
+  // opening a company felt like loading a page. It was loading a page.
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    params.get("lead"),
+  );
 
   // The overview on /app links straight into a stage, so a filter can arrive
   // in the URL. Read once as the initial value rather than kept in sync: after
@@ -176,15 +185,18 @@ export function Library({
   // The cursor, however, only moves through what is actually on screen.
   const selectedIndex = visible.findIndex((l) => l.id === selectedId);
 
-  const select = useCallback(
-    (id: string | null) => {
-      const next = new URLSearchParams(params.toString());
-      if (id) next.set("lead", id);
-      else next.delete("lead");
-      router.replace(`/kniha?${next.toString()}`, { scroll: false });
-    },
-    [params, router],
-  );
+  const select = useCallback((id: string | null) => {
+    setSelectedId(id);
+    // Keep the address bar honest so a company is still linkable and survives
+    // a refresh, but do it through the History API rather than the router:
+    // replaceState changes the URL without asking Next to re-render anything.
+    if (typeof window === "undefined") return;
+    const next = new URLSearchParams(window.location.search);
+    if (id) next.set("lead", id);
+    else next.delete("lead");
+    const qs = next.toString();
+    window.history.replaceState(null, "", qs ? `/kniha?${qs}` : "/kniha");
+  }, []);
 
   /** folder id -> its companies, inverted once from the membership map and
    * ordered by score so an expanded folder leads with its best. Built over the

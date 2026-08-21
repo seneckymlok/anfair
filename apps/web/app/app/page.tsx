@@ -35,18 +35,19 @@ export default async function Home() {
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
+  // One round trip, not two: the organisation's own columns come back with the
+  // membership row that already joins to it.
   const { data: membership } = await supabase
     .from("organization_members")
-    .select("org_id, organizations(name)")
+    .select("org_id, organizations(name, sender_name)")
     .limit(1)
     .maybeSingle();
   if (!membership) redirect("/onboarding");
 
-  const { data: org } = await supabase
-    .from("organizations")
-    .select("name, sender_name")
-    .eq("id", membership.org_id)
-    .maybeSingle();
+  const org = membership.organizations as unknown as {
+    name: string | null;
+    sender_name: string | null;
+  } | null;
   const orgName = org?.name ?? "Vaša organizácia";
   // No configured sender means every letter ends unsigned; worth one quiet
   // prompt rather than letting it be discovered at send time.
@@ -62,6 +63,7 @@ export default async function Home() {
     { data: watchRows },
     { data: pendingScrapeRows },
     { data: pendingDraftRows },
+    { data: book },
   ] = await Promise.all([
     supabase
       .from("internal_wallets")
@@ -103,6 +105,15 @@ export default async function Home() {
       .select("lead_id")
       .eq("org_id", membership.org_id)
       .in("status", ["queued", "running"])
+      .limit(1000),
+    // The status tally for the overview. Depends on nothing, so it belongs
+    // here rather than queued behind the rest — and only status is read, which
+    // is why the signals jsonb is not selected for a thousand rows on a page
+    // that re-runs every few seconds while research is live.
+    supabase
+      .from("leads")
+      .select("status")
+      .eq("org_id", membership.org_id)
       .limit(1000),
   ]);
 
@@ -348,14 +359,6 @@ export default async function Home() {
   const hasLeads = bookLeads.length > 0;
 
   // ── Výsledková analytika cez celú knihu leadov ──
-  // Only status is read below, and this whole page re-runs every few seconds
-  // while research is live — pulling the signals jsonb for a thousand rows on
-  // every one of those polls was paying to ship a column nothing reads.
-  const { data: book } = await supabase
-    .from("leads")
-    .select("status")
-    .eq("org_id", membership.org_id)
-    .limit(1000);
   const counts: Record<string, number> = {};
   const REPLIED = new Set(["replied", "interested", "won"]);
   const TOUCHED = new Set(["contacted", "replied", "interested", "won", "lost"]);

@@ -33,29 +33,50 @@ export default async function LibraryPage() {
 
   const orgName =
     (membership.organizations as unknown as { name: string } | null)?.name ?? "";
-  const { data: wallet } = await supabase
-    .from("internal_wallets")
-    .select("balance_credits")
-    .eq("org_id", membership.org_id)
-    .maybeSingle();
-
-  const { data: leadRows } = await supabase
-    .from("leads")
-    .select(
-      `id, status, priority_score, priority_flag, signals, notes, created_at, updated_at,
-       companies(id, name, ico, country, website_url, website_verification),
-       lenses(priority_threshold, signal_weights),
-       drafts(id)`,
-    )
-    .eq("org_id", membership.org_id)
-    .order("updated_at", { ascending: false })
-    .limit(2000);
+  // Four stages, not six sequential awaits. Everything that only needs org_id
+  // — the wallet, the leads, the folders and their membership — has no reason
+  // to queue behind the others, and at ~35ms per round trip to eu-west-1 that
+  // ordering was pure latency. Contacts still follow the leads because they are
+  // keyed on company, and PostgREST has no subquery to get those ids without
+  // the first result.
+  const [
+    { data: wallet },
+    { data: leadRows },
+    { data: folderRows },
+    { data: itemRows },
+  ] = await Promise.all([
+    supabase
+      .from("internal_wallets")
+      .select("balance_credits")
+      .eq("org_id", membership.org_id)
+      .maybeSingle(),
+    supabase
+      .from("leads")
+      .select(
+        `id, status, priority_score, priority_flag, signals, notes, created_at, updated_at,
+         companies(id, name, ico, country, website_url, website_verification),
+         lenses(priority_threshold, signal_weights),
+         drafts(id)`,
+      )
+      .eq("org_id", membership.org_id)
+      .order("updated_at", { ascending: false })
+      .limit(2000),
+    supabase
+      .from("lead_folders")
+      .select("id, name")
+      .eq("org_id", membership.org_id)
+      .order("position"),
+    supabase
+      .from("lead_folder_items")
+      .select("folder_id, lead_id, lead_folders!inner(org_id)")
+      .eq("lead_folders.org_id", membership.org_id),
+  ]);
 
   // Contacts hang off the company, not the lead, so they cannot be nested in
   // the query above without embedding companies twice. One extra round trip
-  // for the whole page, exactly as /app does for awards. Only the *presence*
-  // of a reachable contact matters here — it decides whether a lead can be
-  // acted on today; the addresses themselves belong to the detail panel.
+  // for the whole page. Only the *presence* of a reachable contact matters
+  // here — it decides whether a lead can be acted on today; the addresses
+  // themselves belong to the detail panel.
   const companyIds = [
     ...new Set(
       (leadRows ?? [])
@@ -97,21 +118,6 @@ export default async function LibraryPage() {
       hasContact: company ? reachable.has(company.id) : false,
     };
   });
-
-  // Folders and their membership, fetched flat and shaped here: the client
-  // needs counts per folder and folders per lead, and deriving both from one
-  // list of pairs keeps them from disagreeing.
-  const [{ data: folderRows }, { data: itemRows }] = await Promise.all([
-    supabase
-      .from("lead_folders")
-      .select("id, name")
-      .eq("org_id", membership.org_id)
-      .order("position"),
-    supabase
-      .from("lead_folder_items")
-      .select("folder_id, lead_id, lead_folders!inner(org_id)")
-      .eq("lead_folders.org_id", membership.org_id),
-  ]);
 
   const folderMembership: Record<string, string[]> = {};
   const counts: Record<string, number> = {};
