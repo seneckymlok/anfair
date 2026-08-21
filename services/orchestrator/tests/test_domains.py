@@ -162,9 +162,15 @@ async def test_a_match_is_a_candidate_and_never_a_website():
     domain = f"anfairtest{uuid.uuid4().hex[:8]}.sk"
     slug = domain[:-3]
     await pool.execute("delete from companies where ico = $1", ico)
+    # created_at in 2000 so the fixture is first in match_pool's queue, which
+    # orders oldest-in-pool first. Without it the batch has to be widened to
+    # the whole pool to be sure of reaching the fixture -- which is how an
+    # earlier version of this test proposed candidates for 17 322 real
+    # companies as a side effect of asserting one thing about one row.
     await pool.execute(
-        """insert into companies (country, ico, name, source)
-           values ('SK', $1, $2, 'registeruz_ingest')""",
+        """insert into companies (country, ico, name, source, created_at)
+           values ('SK', $1, $2, 'registeruz_ingest',
+                   timestamptz '2000-01-01')""",
         ico, f"{slug} s.r.o.",
     )
     await pool.execute(
@@ -172,7 +178,7 @@ async def test_a_match_is_a_candidate_and_never_a_website():
         domain,
     )
 
-    await domains.match_pool(limit=200_000)
+    await domains.match_pool(limit=1)
 
     row = await pool.fetchrow(
         """select website_url, website_candidate, website_verification
@@ -196,11 +202,12 @@ async def test_a_company_with_no_matching_domain_is_left_alone():
     ico = "60000082"
     await pool.execute("delete from companies where ico = $1", ico)
     await pool.execute(
-        """insert into companies (country, ico, name, source)
-           values ('SK', $1, $2, 'registeruz_ingest')""",
+        """insert into companies (country, ico, name, source, created_at)
+           values ('SK', $1, $2, 'registeruz_ingest',
+                   timestamptz '2000-01-01')""",
         ico, f"nieconeexistuje{uuid.uuid4().hex[:10]} s.r.o.",
     )
-    await domains.match_pool(limit=200_000)
+    await domains.match_pool(limit=1)
     row = await pool.fetchrow(
         "select website_candidate from companies where ico = $1", ico
     )
