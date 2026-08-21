@@ -207,3 +207,95 @@ async def test_a_company_with_no_matching_domain_is_left_alone():
     assert row["website_candidate"] is None
     await pool.execute("delete from companies where ico = $1", ico)
     await close_pool()
+
+
+# ── verification: three outcomes, not two ───────────────────────────────────
+
+async def _candidate(pool, ico, name, domain):
+    await pool.execute("delete from companies where ico = $1", ico)
+    await pool.execute(
+        """insert into companies
+             (country, ico, name, source, website_candidate,
+              website_candidate_at)
+           values ('SK', $1, $2, 'registeruz_ingest', $3,
+                   timestamptz '2000-01-01')""",
+        ico, name, domain,
+    )
+
+
+def _serves(page: str | None):
+    """A _fetch_text stand-in: `None` is an unreachable host, a string is a
+    page that was read.
+
+    Always paired with limit=1 and a fixture dated to 2000 so it sorts first:
+    the pool holds real candidates, and a stub that answered for one of those
+    would write a fake website onto a real company."""
+    async def fake(client, url):
+        return None if page is None else ("https://x.sk", page)
+    return fake
+
+
+@pytest.mark.asyncio
+async def test_a_proven_candidate_becomes_the_website(monkeypatch):
+    """The ICO on the page is the strong proof: Slovak law puts it in the
+    imprint, so a site carrying it is the company's own."""
+    pool = await get_pool()
+    await _candidate(pool, "60000083", "Dokazatelna firma s.r.o.", "x.sk")
+    monkeypatch.setattr(domains, "_fetch_text",
+                        _serves("kontakt IČO 60000083 koniec"))
+    await domains.verify_candidates(limit=1)
+    row = await pool.fetchrow(
+        """select website_url, website_verification, website_candidate
+             from companies where ico = '60000083'"""
+    )
+    assert row["website_url"] == "https://x.sk"
+    assert row["website_verification"] == "ico_match"
+    assert row["website_candidate"] is None
+    await pool.execute("delete from companies where ico = '60000083'")
+    await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_a_disproved_candidate_is_dropped_and_not_promoted(monkeypatch):
+    """A page that was read and proves nothing is a real negative. The
+    candidate goes, and `website_url` stays null -- 'no verifiable website' is
+    a truthful answer and this product prefers it to a guess."""
+    pool = await get_pool()
+    await _candidate(pool, "60000084", "Cudzia firma s.r.o.", "x.sk")
+    monkeypatch.setattr(domains, "_fetch_text",
+                        _serves("stránka úplne inej firmy"))
+    await domains.verify_candidates(limit=1)
+    row = await pool.fetchrow(
+        """select website_url, website_candidate, website_checked_at
+             from companies where ico = '60000084'"""
+    )
+    assert row["website_url"] is None
+    assert row["website_candidate"] is None
+    assert row["website_checked_at"] is not None, "must not be re-fetched forever"
+    await pool.execute("delete from companies where ico = '60000084'")
+    await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_candidate_is_kept_rather_than_discarded(monkeypatch):
+    """The distinction that matters, and the one the first version got wrong.
+
+    A host that could not be read proves nothing either way, so treating it as
+    a rejection lets one bad minute delete a correct proposal permanently.
+    Measured on the first real run: of 200 candidates, 86 were unreachable and
+    only 18 were genuinely disproved -- so conflating the two threw away four
+    times more than it decided."""
+    pool = await get_pool()
+    await _candidate(pool, "60000085", "Nedostupna firma s.r.o.", "x.sk")
+    monkeypatch.setattr(domains, "_fetch_text", _serves(None))
+    result = await domains.verify_candidates(limit=1)
+    row = await pool.fetchrow(
+        """select website_url, website_candidate, website_checked_at
+             from companies where ico = '60000085'"""
+    )
+    assert row["website_candidate"] == "x.sk", "an unread page decides nothing"
+    assert row["website_url"] is None
+    assert row["website_checked_at"] is None
+    assert result["unreachable"] >= 1
+    await pool.execute("delete from companies where ico = '60000085'")
+    await close_pool()

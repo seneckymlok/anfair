@@ -112,3 +112,10 @@ insert into scheduled_jobs (key, interval_seconds) values
   ('domain_index_refresh', 86400),
   ('domain_match', 3600)
 on conflict (key) do nothing;
+
+-- Verification is the gate that makes the 9.4% of wrong proposals harmless,
+-- and unlike matching it costs a fetch each, so it runs on its own interval
+-- rather than inside the match pass.
+insert into scheduled_jobs (key, interval_seconds) values
+  ('domain_verify', 1800)
+on conflict (key) do nothing;

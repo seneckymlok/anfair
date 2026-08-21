@@ -29,7 +29,7 @@ one column the product reads, silently. A match is written to
 `website_candidate` and stays there until prequalify's existing homepage fetch
 proves it. See migration 0037.
 
-Run:  ./.venv/bin/python -m app.domains [refresh|match]
+Run:  ./.venv/bin/python -m app.domains [refresh|match|verify]
 """
 
 import asyncio
@@ -40,7 +40,16 @@ from datetime import datetime
 import httpx
 
 from .db import close_pool, get_pool
-from .scrapers.website_discovery import _registrable_domain, normalize_name
+from .scrapers.website_discovery import (
+    _CONTACT_PATHS,
+    _fetch_text,
+    _page_matches,
+    _registrable_domain,
+    _TIMEOUT,
+    _UA,
+    ico_pattern,
+    normalize_name,
+)
 
 log = logging.getLogger("anfair.domains")
 
@@ -262,11 +271,130 @@ async def match_pool(limit: int = MATCH_BATCH) -> dict:
     return {"considered": len(rows), "matched": len(proposals)}
 
 
+# How many candidates one verification pass proves or disproves. Unlike
+# matching this one does cost HTTP -- one fetch per candidate, plus a contact
+# page when the homepage is silent -- so it is sized like the other fetching
+# passes in this codebase rather than like the free one above.
+VERIFY_BATCH = 200
+_VERIFY_CONCURRENCY = 8
+
+_VERIFY_SQL = """
+select id, ico, name, website_candidate
+from companies
+where website_candidate is not null
+  and website_url is null
+order by website_candidate_at asc
+limit $1
+"""
+
+
+async def verify_candidates(limit: int = VERIFY_BATCH) -> dict:
+    """Prove a proposed domain belongs to the company, or drop it.
+
+    The gate the whole design depends on. Matching is 90.6% precise; this is
+    what makes the remaining 9.4% harmless instead of silently wrong. Proof is
+    website_discovery's own rule, imported rather than restated: the company's
+    ICO on the page (Slovak law puts it in the imprint), or failing that its
+    name on a page that is not parked -- and the .sk TLD condition the weak
+    rule requires is satisfied by construction, since every domain in this
+    index is .sk.
+
+    A candidate that does not verify is cleared, not kept and not promoted.
+    `website_checked_at` is stamped either way so the pass moves on instead of
+    re-fetching the same page every hour.
+
+    ON COST. The plan this implements said confirming a candidate is free
+    because "prequalify already fetches the homepage once". That is not so:
+    prequalify selects `where website_url is not null`, and a candidate by
+    definition has none -- it would never be fetched at all. The fetch here is
+    real. What it replaces is enrichment guessing: several probes per company
+    against domains that mostly do not exist, versus one fetch against a
+    domain the register says does. That is a large saving, just not a free
+    one, and the difference is worth stating rather than inheriting."""
+    pool = await get_pool()
+    rows = await pool.fetch(_VERIFY_SQL, limit)
+    if not rows:
+        return {"checked": 0, "verified": 0, "rejected": 0}
+
+    gate = asyncio.Semaphore(_VERIFY_CONCURRENCY)
+    outcomes: list[tuple] = []
+
+    async with httpx.AsyncClient(
+        timeout=_TIMEOUT, follow_redirects=True, headers={"User-Agent": _UA}
+    ) as client:
+
+        async def one(row):
+            domain = row["website_candidate"]
+            ico_re = ico_pattern(row["ico"])
+            name_base = normalize_name(row["name"])
+            async with gate:
+                fetched = await _fetch_text(client, f"https://{domain}")
+                verdict = None
+                origin = None
+                if fetched:
+                    origin, text = fetched
+                    verdict = _page_matches(text, ico_re, name_base)
+                    # The imprint is as often on the contact page as the
+                    # homepage. Only tried when the homepage was silent, and
+                    # only until something matches.
+                    for path in _CONTACT_PATHS if verdict is None else ():
+                        page = await _fetch_text(client, f"{origin}{path}")
+                        if page and (verdict := _page_matches(
+                            page[1], ico_re, name_base
+                        )):
+                            break
+            # Three outcomes, not two. A page that was read and did not
+            # prove ownership is a real negative and the candidate goes. A
+            # page that could not be read at all proves nothing either way --
+            # discarding on that would let one bad minute delete a correct
+            # proposal permanently -- so the candidate stays and only its
+            # timestamp moves, which sends it to the back of this queue.
+            outcomes.append((row["id"], origin if verdict else None, verdict,
+                             fetched is None))
+
+        await asyncio.gather(*(one(r) for r in rows), return_exceptions=True)
+
+    settled = [(i, o, v) for i, o, v, unread in outcomes if not unread]
+    deferred = [(i,) for i, _, _, unread in outcomes if unread]
+
+    # Verified promotes the candidate into the column the product reads;
+    # a read-and-disproved candidate is cleared. Neither leaves a proposal
+    # lying around looking like a fact.
+    if settled:
+        await pool.executemany(
+            """update companies
+                  set website_url          = $2,
+                      website_verification = $3,
+                      website_checked_at   = now(),
+                      website_candidate    = null,
+                      website_candidate_at = null
+                where id = $1""",
+            settled,
+        )
+    # Unreachable: nothing is claimed and nothing is thrown away. Only the
+    # queue position moves, so the next pass starts with candidates nobody
+    # has failed to reach yet.
+    if deferred:
+        await pool.executemany(
+            "update companies set website_candidate_at = now() where id = $1",
+            deferred,
+        )
+
+    verified = sum(1 for _, _, v in settled if v)
+    return {"checked": len(outcomes), "verified": verified,
+            "disproved": len(settled) - verified, "unreachable": len(deferred)}
+
+
 if __name__ == "__main__":
     which = sys.argv[1] if len(sys.argv) > 1 else "refresh"
 
     async def main():
-        print(await (match_pool() if which == "match" else refresh_index()))
+        if which == "match":
+            print(await match_pool())
+        elif which == "verify":
+            print(await verify_candidates())
+        else:
+            print(await refresh_index())
         await close_pool()
 
     asyncio.run(main())

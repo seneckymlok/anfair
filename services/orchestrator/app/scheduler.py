@@ -92,6 +92,15 @@ async def _domain_match() -> dict:
     return await domains.match_pool()
 
 
+async def _domain_verify() -> dict:
+    """Prove or drop what the index proposed.
+
+    Separate from the match job because it is the only part of the index that
+    costs HTTP -- one fetch per candidate -- so it is paced like the other
+    fetching passes rather than like the free lookup."""
+    return await domains.verify_candidates()
+
+
 async def _watch_sweep() -> dict:
     return await watches.sweep()
 
@@ -110,6 +119,7 @@ JOBS = {
     "pool_backfill": _pool_backfill,
     "domain_index_refresh": _domain_index_refresh,
     "domain_match": _domain_match,
+    "domain_verify": _domain_verify,
     "watch_sweep": _watch_sweep,
     "website_prefetch": _website_prefetch,
     "pool_prequalify": _pool_prequalify,
