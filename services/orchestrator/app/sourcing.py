@@ -207,15 +207,25 @@ async def _write_page(pool, batch: list[tuple], cursor_key: str, last_id: int):
             delay *= 2
 
 
-async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
+async def _get(client: httpx.AsyncClient, path: str, attempts: int = 3,
+               base_delay: float = 1.0, **params) -> dict:
     """One registry call, retried on transient network failure.
 
     httpx's transport-level retries cover connection setup only, so a read
     that dies mid-response still raises. A backfill lost its whole run to a
     single ReadError that way; at twelve concurrent requests over tens of
-    thousands of calls, one blip is a certainty rather than bad luck."""
-    delay = 1.0
-    for attempt in range(1, 4):
+    thousands of calls, one blip is a certainty rather than bad luck.
+
+    `attempts` and `base_delay` are raised for the listing call specifically.
+    Details are fetched twelve at a time and a lost one costs a single
+    company, so three quick tries is the right trade for them. The listing is
+    the pass's only serial step, and losing it ends the pass -- measured over
+    a real backfill, 383 of 532 passes made no progress at all because the
+    listing failed on the very first call and the process gave up, restarted,
+    and failed again. The register sheds listing requests for a while under
+    sustained load, so what that needed was patience, not another process."""
+    delay = base_delay
+    for attempt in range(1, attempts + 1):
         try:
             resp = await client.get(f"{CRUZ}/{path}", params=params)
             resp.raise_for_status()
@@ -223,7 +233,7 @@ async def _get(client: httpx.AsyncClient, path: str, **params) -> dict:
         except (httpx.TransportError, httpx.HTTPStatusError) as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             # A 404 is an answer, not a hiccup: retrying cannot change it.
-            if attempt == 3 or (status is not None and status < 500):
+            if attempt == attempts or (status is not None and status < 500):
                 raise
             log.debug("registry %s failed (%s), retry %d", path, exc, attempt)
             await asyncio.sleep(delay)
@@ -305,6 +315,11 @@ async def ingest(unit_count: int = 200, lane: str = "recent") -> dict:
             try:
                 page = await _get(
                     client, "uctovne-jednotky",
+                    # Six attempts backing off 2s -> 64s: a minute and a half
+                    # of waiting inside the pass, which is cheaper than the
+                    # restart it replaces and long enough to outlast the
+                    # shedding window that caused 72% of passes to do nothing.
+                    attempts=6, base_delay=2.0,
                     **{"zmenene-od": since, "max-zaznamov": 100,
                        "pokracovat-za-id": last_id},
                 )
