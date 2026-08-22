@@ -353,3 +353,41 @@ async def test_the_match_queue_advances_past_companies_it_cannot_match():
 
     await pool.execute("delete from companies where ico = any($1)", icos)
     await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_candidate_is_given_up_on_eventually(monkeypatch):
+    """Keeping an unreachable candidate is right once and wrong forever.
+
+    43% of candidates are unreachable on any given pass, so without a bound
+    the queue never empties and the dead hosts are re-fetched on every lap --
+    roughly 46 000 of 111 154 would have cycled indefinitely. Three attempts,
+    then it is settled as "no verifiable website", which is what
+    website_discovery has always called finding nothing."""
+    pool = await get_pool()
+    ico = "60000088"
+    await _candidate(pool, ico, "Vzdy mrtva firma s.r.o.", "x.sk")
+    monkeypatch.setattr(domains, "_fetch_text", _serves(None))
+
+    for attempt in range(1, domains.MAX_VERIFY_ATTEMPTS):
+        await domains.verify_candidates(limit=1)
+        row = await pool.fetchrow(
+            """select website_candidate, website_candidate_attempts
+                 from companies where ico = $1""", ico)
+        assert row["website_candidate"] == "x.sk", f"kept on attempt {attempt}"
+        assert row["website_candidate_attempts"] == attempt
+        # Put it back at the head of the queue for the next attempt.
+        await pool.execute(
+            """update companies set website_candidate_at = timestamptz
+               '2000-01-01' where ico = $1""", ico)
+
+    result = await domains.verify_candidates(limit=1)
+    row = await pool.fetchrow(
+        """select website_url, website_candidate, website_checked_at
+             from companies where ico = $1""", ico)
+    assert row["website_candidate"] is None, "given up on the last attempt"
+    assert row["website_url"] is None, "giving up never invents a website"
+    assert row["website_checked_at"] is not None
+    assert result["given_up"] == 1
+    await pool.execute("delete from companies where ico = $1", ico)
+    await close_pool()

@@ -299,12 +299,20 @@ async def _mark_offered(pool, ids: list) -> None:
 # passes in this codebase rather than like the free one above.
 VERIFY_BATCH = 200
 _VERIFY_CONCURRENCY = 8
+# How many times a candidate may be unreachable before it is given up on.
+# Keeping it forever is what "try again later" means without a counter, and
+# 43% of candidates are unreachable on any given pass -- so the queue would
+# never empty and the dead hosts would be re-fetched on every lap. Three
+# attempts across separate passes is enough that an afternoon of downtime does
+# not write a real site off.
+MAX_VERIFY_ATTEMPTS = 3
 
 _VERIFY_SQL = """
-select id, ico, name, website_candidate
+select id, ico, name, website_candidate, website_candidate_attempts
 from companies
 where website_candidate is not null
   and website_url is null
+  and website_candidate_attempts < $2
 order by website_candidate_at asc
 limit $1
 """
@@ -334,7 +342,7 @@ async def verify_candidates(limit: int = VERIFY_BATCH) -> dict:
     domain the register says does. That is a large saving, just not a free
     one, and the difference is worth stating rather than inheriting."""
     pool = await get_pool()
-    rows = await pool.fetch(_VERIFY_SQL, limit)
+    rows = await pool.fetch(_VERIFY_SQL, limit, MAX_VERIFY_ATTEMPTS)
     if not rows:
         return {"checked": 0, "verified": 0, "rejected": 0}
 
@@ -371,13 +379,26 @@ async def verify_candidates(limit: int = VERIFY_BATCH) -> dict:
             # discarding on that would let one bad minute delete a correct
             # proposal permanently -- so the candidate stays and only its
             # timestamp moves, which sends it to the back of this queue.
+            spent = (
+                fetched is None
+                and row["website_candidate_attempts"] + 1 >= MAX_VERIFY_ATTEMPTS
+            )
             outcomes.append((row["id"], origin if verdict else None, verdict,
-                             fetched is None))
+                             fetched is None, spent))
 
         await asyncio.gather(*(one(r) for r in rows), return_exceptions=True)
 
-    settled = [(i, o, v) for i, o, v, unread in outcomes if not unread]
-    deferred = [(i,) for i, _, _, unread in outcomes if unread]
+    # An unreachable candidate on its last allowed attempt is settled rather
+    # than deferred: three passes found nothing to read, which is the same
+    # "no verifiable website" website_discovery has always reported. Deferring
+    # it again would be the infinite queue this counter exists to prevent.
+    settled = [
+        (i, o, v) for i, o, v, unread, spent in outcomes
+        if not unread or spent
+    ]
+    deferred = [
+        (i,) for i, _, _, unread, spent in outcomes if unread and not spent
+    ]
 
     # Verified promotes the candidate into the column the product reads;
     # a read-and-disproved candidate is cleared. Neither leaves a proposal
@@ -398,13 +419,19 @@ async def verify_candidates(limit: int = VERIFY_BATCH) -> dict:
     # has failed to reach yet.
     if deferred:
         await pool.executemany(
-            "update companies set website_candidate_at = now() where id = $1",
+            """update companies
+                  set website_candidate_at = now(),
+                      website_candidate_attempts
+                        = website_candidate_attempts + 1
+                where id = $1""",
             deferred,
         )
 
     verified = sum(1 for _, _, v in settled if v)
+    given_up = sum(1 for *_, unread, spent in outcomes if unread and spent)
     return {"checked": len(outcomes), "verified": verified,
-            "disproved": len(settled) - verified, "unreachable": len(deferred)}
+            "disproved": len(settled) - verified - given_up,
+            "unreachable": len(deferred), "given_up": given_up}
 
 
 if __name__ == "__main__":
