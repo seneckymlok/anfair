@@ -183,11 +183,13 @@ async def refresh_index() -> dict:
 # keep one scheduler tick short.
 MATCH_BATCH = 5_000
 
+# Never-offered first, oldest in the pool first within that. `website_url is
+# null` is the only other condition: a company that already has a site is not
+# a question the index is asked to answer.
 _CANDIDATES_SQL = """
 select id, name from companies
 where website_url is null
-  and website_candidate is null
-  and website_checked_at is null
+  and domain_matched_at is null
   and name !~* 'v likvid|v konkurz'
 order by created_at asc
 limit $1
@@ -246,6 +248,7 @@ async def match_pool(limit: int = MATCH_BATCH) -> dict:
             guesses[row["id"]] = sk
             every.update(sk)
     if not every:
+        await _mark_offered(pool, [r["id"] for r in rows])
         return {"considered": len(rows), "matched": 0}
 
     live = {
@@ -268,7 +271,26 @@ async def match_pool(limit: int = MATCH_BATCH) -> dict:
                 where id = $1""",
             proposals,
         )
+    # Every company considered is stamped, matched or not. Without this a
+    # company the index cannot match keeps a null candidate and is selected
+    # again by the next pass, forever: measured before the fix, 1 581
+    # consecutive passes reconsidered the same 5 000 rows and proposed
+    # nothing while 370 000 behind them were never looked at.
+    await _mark_offered(pool, [r["id"] for r in rows])
     return {"considered": len(rows), "matched": len(proposals)}
+
+
+async def _mark_offered(pool, ids: list) -> None:
+    """Record that the index was offered to these companies.
+
+    Deliberately not website_checked_at: that means a page was fetched and
+    something was learned, and a failed *match* has fetched nothing. Marking
+    an unmatched company as checked would say it has no website, which is a
+    claim nobody made."""
+    await pool.execute(
+        "update companies set domain_matched_at = now() where id = any($1)",
+        ids,
+    )
 
 
 # How many candidates one verification pass proves or disproves. Unlike

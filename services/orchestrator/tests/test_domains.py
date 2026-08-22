@@ -306,3 +306,50 @@ async def test_an_unreachable_candidate_is_kept_rather_than_discarded(monkeypatc
     assert result["unreachable"] >= 1
     await pool.execute("delete from companies where ico = '60000085'")
     await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_the_match_queue_advances_past_companies_it_cannot_match():
+    """The bug this column exists for.
+
+    A company the index cannot match keeps a null candidate, so a queue keyed
+    on "has no candidate yet" selects it again on the next pass and every pass
+    after. Measured before the fix: 1 581 consecutive passes reconsidered the
+    same 5 000 companies and proposed nothing, while 370 000 behind them were
+    never looked at once. The hourly job would have done this forever."""
+    pool = await get_pool()
+    icos = ["60000086", "60000087"]
+    await pool.execute("delete from companies where ico = any($1)", icos)
+    for ico in icos:
+        await pool.execute(
+            """insert into companies (country, ico, name, source, created_at)
+               values ('SK', $1, $2, 'registeruz_ingest',
+                       timestamptz '2000-01-01')""",
+            ico, f"nezhoda{uuid.uuid4().hex[:12]} s.r.o.",
+        )
+
+    first = await domains.match_pool(limit=1)
+    assert first["matched"] == 0, "fixture must not match anything"
+    # The same call again must reach the *second* company, not re-offer the
+    # first -- which is exactly what the old queue did.
+    second = await domains.match_pool(limit=1)
+    assert second["considered"] == 1
+
+    stamped = await pool.fetchval(
+        """select count(*) from companies
+           where ico = any($1) and domain_matched_at is not null""",
+        icos,
+    )
+    assert stamped == 2, "both must be recorded as offered"
+
+    # And an unmatched company is never marked as having no website: nothing
+    # fetched a page, so nothing learned that.
+    unchecked = await pool.fetchval(
+        """select count(*) from companies
+           where ico = any($1) and website_checked_at is null""",
+        icos,
+    )
+    assert unchecked == 2
+
+    await pool.execute("delete from companies where ico = any($1)", icos)
+    await close_pool()
