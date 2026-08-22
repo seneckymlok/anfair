@@ -29,16 +29,29 @@ async def _fixture(pool):
     )
     # The winner carries no statements and the plain company carries many:
     # if the award really outranks everything else, the winner still comes
-    # first. Both sit near the head of the queue so a modest limit reaches
-    # them in a pool that holds real companies too.
+    # first.
+    #
+    # created_at in 2000 puts both at the head of their group -- the winner
+    # first overall, the plain company first among the rest -- so a limit of
+    # two reaches them -- and only them, so the pass touches no real company
+    # at all. That matters far more than it looks: prefetch stamps
+    # website_checked_at on everything it touches, and this suite ran against
+    # the real pool with limit=3000. Every run marked three thousand real
+    # companies as "checked, no website" using a stub that never looked at
+    # one, and the enrichment queue selects `where website_checked_at is
+    # null` -- so each run made three thousand companies permanently
+    # invisible to real website discovery. 50 994 of them had accumulated
+    # before this was caught.
     for ico, name, statements in (
         (WINNER, "Vitaz Tendra s.r.o.", 0),
         (PLAIN, "Bezny Podnik s.r.o.", 99),
     ):
         await pool.execute(
-            """insert into companies (country, ico, name, nace_code, source, raw)
+            """insert into companies
+                 (country, ico, name, nace_code, source, raw, created_at)
                values ('SK', $1, $2, '9820', 'registeruz_ingest',
-                       jsonb_build_object('statement_count', $3::int))""",
+                       jsonb_build_object('statement_count', $3::int),
+                       timestamptz '2000-01-01')""",
             ico, name, statements,
         )
     await pool.execute(
@@ -85,7 +98,7 @@ async def test_tender_winners_are_checked_first(monkeypatch):
     # succeeding, not failing. Asserting `index(PLAIN)` outright made this
     # test a function of pool size: it passed at 19k companies and broke at
     # 60k, having tested nothing about ordering either time.
-    await enrichment.prefetch_websites(limit=3000)
+    await enrichment.prefetch_websites(limit=2)
     assert WINNER in order, "the tender winner must be reached at all"
     assert PLAIN not in order or order.index(WINNER) < order.index(PLAIN), (
         "the tender winner must be reached before a company with no award"
@@ -106,7 +119,7 @@ async def test_finding_nothing_is_recorded_as_a_finding(monkeypatch):
         return {"website_url": None, "verification": None, "candidates_checked": ["x.sk"]}
 
     monkeypatch.setattr(enrichment, "website_discovery", nothing_found)
-    result = await enrichment.prefetch_websites(limit=3000)
+    result = await enrichment.prefetch_websites(limit=2)
     assert result["found"] == 0
 
     row = await pool.fetchrow(
@@ -138,7 +151,7 @@ async def test_an_unreachable_company_stays_unchecked(monkeypatch):
         raise RuntimeError("dns exploded")
 
     monkeypatch.setattr(enrichment, "website_discovery", boom)
-    assert (await enrichment.prefetch_websites(limit=5))["checked"] == 0
+    assert (await enrichment.prefetch_websites(limit=2))["checked"] == 0
     assert await pool.fetchval(
         "select website_checked_at from companies where ico = $1", WINNER
     ) is None
