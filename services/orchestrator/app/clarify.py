@@ -277,19 +277,22 @@ async def _industry_options(db, org_id, regions: list[str]) -> list[dict]:
 
 # When a town is worth asking about at all.
 #
-# Measured over the 40 NACE divisions holding 300+ pool companies: the share
-# of a division sitting in its three largest towns runs from 10.0% to 76.1%,
-# median 38.6%. Five divisions clear 60% -- film production (76.1%),
-# advertising (66.9%), business support (65.1%), real estate activities
-# (63.6%), publishing (62.4%) -- and those are the ones where naming a town
-# genuinely changes which companies a hunt sees. At the median it does not:
-# the industry is spread across the country and the question would be a form
-# field, which is what MAX_QUESTIONS exists to prevent.
+# Measured over the complete pool -- 374 648 companies, 62 NACE divisions
+# holding 300+ of them. The share of a division sitting in its three largest
+# towns runs 12.8% to 60.5%, median 37.1%. Ten divisions clear 50%: management
+# consultancy 56.8%, advertising 55.3%, publishing 53.7%, IT 52.0% among them.
+# Those are the ones where naming a town genuinely changes which companies a
+# hunt sees; at the median the industry is spread across the country and the
+# question would be a form field, which is what MAX_QUESTIONS exists to
+# prevent.
 #
-# 50% would pull in eleven divisions and start asking about industries that
-# are only mildly clustered. 60% keeps the question rare, which is the whole
-# contract of this module.
-CITY_CONCENTRATION = 0.60
+# This threshold was 60% and was wrong, because it was calibrated while the
+# backfill was a fifth done. On 40 divisions of a partial pool the spread ran
+# to 76.1% and five divisions cleared 60%; on the finished pool the maximum is
+# 60.5% and exactly one does. Concentration measured on a partly-swept pool is
+# concentration of whichever id bands happened to be swept -- the numbers were
+# real and the population was not.
+CITY_CONCENTRATION = 0.50
 _CITY_OPTIONS = 5
 
 

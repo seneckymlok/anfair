@@ -251,9 +251,9 @@ async def test_the_city_filter_never_widens_past_what_was_asked():
 
 @pytest.mark.asyncio
 async def test_a_clustered_industry_offers_its_towns():
-    """The one case the question exists for. Advertising sits 66.9% inside its
-    three largest towns, so which town is asked about decides which companies
-    the hunt ever sees."""
+    """The one case the question exists for. Advertising sits 55.3% inside its
+    three largest towns on the complete pool, so which town is asked about
+    decides which companies the hunt ever sees."""
     pool = await get_pool()
     org = await _org(pool)
     options = await clarify._city_options(pool, org, ["73"])
@@ -270,7 +270,7 @@ async def test_a_clustered_industry_offers_its_towns():
 @pytest.mark.asyncio
 async def test_a_nationwide_industry_offers_nothing():
     """Construction is spread across the country: at the median division the
-    three largest towns hold 38.6%, and asking would be a form field rather
+    three largest towns hold 37.1%, and asking would be a form field rather
     than a clarification."""
     pool = await get_pool()
     org = await _org(pool)

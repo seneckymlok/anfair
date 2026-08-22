@@ -258,10 +258,17 @@ async def test_a_failed_listing_ends_the_pass_instead_of_killing_it(monkeypatch)
     so ending the pass costs the page in flight and nothing else.
 
     The backfill lane deliberately: it only reads its cursor row, so a test
-    that fails on the first call cannot move a real lane's position."""
+    that fails on the first call cannot move a real lane's position. The
+    ceiling is lifted because the real sweep has finished, and a finished lane
+    returns before it asks for a listing at all."""
     async def _dead(client, path, **params):
         raise httpx.ReadError("connection died mid-response")
 
+    # The real backfill has since reached the ceiling, and a finished lane
+    # returns before it ever asks for a listing. Lifting the ceiling for this
+    # test puts the lane back in the state the behaviour belongs to; nothing
+    # is written, because the failure happens on the first call.
+    monkeypatch.setattr(sourcing, "UNIT_CEILING", 10**12)
     monkeypatch.setattr(sourcing, "_get", _dead)
     result = await sourcing.ingest(100, "backfill")
 

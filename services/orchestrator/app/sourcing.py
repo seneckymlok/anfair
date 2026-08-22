@@ -269,8 +269,12 @@ async def ingest(unit_count: int = 200, lane: str = "recent") -> dict:
         # Done, and staying done. The recent lane covers everything issued
         # after the ceiling, so there is nothing here to resume.
         log.info("backfill complete at cursor %d; nothing to do", last_id)
+        # Same keys as every other return from this function. A caller that
+        # reads `interrupted` must not get a KeyError purely because the lane
+        # happened to be finished.
         return {"units_seen": 0, "companies_kept": 0,
-                "cursor": last_id, "lane": lane, "complete": True}
+                "cursor": last_id, "lane": lane, "complete": True,
+                "interrupted": False}
 
     if backfill:
         since = BACKFILL_SINCE
