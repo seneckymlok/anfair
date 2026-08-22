@@ -391,3 +391,32 @@ async def test_an_unreachable_candidate_is_given_up_on_eventually(monkeypatch):
     assert result["given_up"] == 1
     await pool.execute("delete from companies where ico = $1", ico)
     await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_fails_entirely_costs_no_attempts(monkeypatch):
+    """Two hundred companies do not go offline in the same second.
+
+    Measured over 199 live batches, 8 came back 195-200 unreachable while the
+    normal range is 0-120 -- that is this machine's connectivity, and charging
+    it to the candidates would spend a real site's three attempts on our own
+    network."""
+    pool = await get_pool()
+    icos = [f"600000{n}" for n in (89, 90, 91)]
+    await pool.execute("delete from companies where ico = any($1)", icos)
+    for ico in icos:
+        await _candidate(pool, ico, f"Firma {ico} s.r.o.", "x.sk")
+    monkeypatch.setattr(domains, "_fetch_text", _serves(None))
+    monkeypatch.setattr(domains, "_BLIP_FLOOR", 3)
+
+    result = await domains.verify_candidates(limit=3)
+    assert result.get("blip") is True
+    kept = await pool.fetch(
+        """select website_candidate, website_candidate_attempts
+             from companies where ico = any($1)""", icos)
+    assert all(r["website_candidate"] == "x.sk" for r in kept)
+    assert all(r["website_candidate_attempts"] == 0 for r in kept), (
+        "our own outage must not spend their attempts"
+    )
+    await pool.execute("delete from companies where ico = any($1)", icos)
+    await close_pool()
