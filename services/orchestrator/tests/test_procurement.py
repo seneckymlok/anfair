@@ -9,6 +9,10 @@ shape: three organisations, CDATA-wrapped names, and the winner reachable only
 through efac:Tenderer.
 """
 
+import pytest
+
+from app import procurement  # noqa: E402
+from app.db import close_pool, get_pool  # noqa: E402
 from app.procurement import parse_award
 
 NOTICE = """<?xml version="1.0" encoding="UTF-8"?>
@@ -101,3 +105,50 @@ def test_a_winner_without_a_usable_registration_number_is_skipped():
         "<cbc:CompanyID>ATU12345678</cbc:CompanyID>",
     )
     assert parse_award(foreign, "x") == []
+
+
+@pytest.mark.asyncio
+async def test_a_notice_already_stored_is_not_fetched_again(monkeypatch):
+    """The reason the window could be widened.
+
+    Every run used to pull the XML for the whole window regardless of what was
+    already in the pool: a 20-day catch-up read 213 notices to learn that 192
+    of them were known. That cost is what kept TED_WINDOW_DAYS at seven, and
+    seven was too narrow -- notices reach the API days after their publication
+    date, so production silently held no awards between 2026-08-11 and
+    2026-08-21 while TED had 101 for those dates.
+
+    Skipping is safe because a TED notice is immutable: corrections are
+    published under a new number rather than by editing the old one."""
+    pool = await get_pool()
+    stored_number = await pool.fetchval(
+        "select notice_number from procurement_awards limit 1")
+    if not stored_number:
+        pytest.skip("no awards in the pool to skip")
+
+    fetched: list[str] = []
+
+    async def fake_search(client, since, page):
+        if page > 1:
+            return {"notices": [], "totalNoticeCount": 2}
+        return {
+            "notices": [
+                {"publication-number": stored_number,
+                 "publication-date": "2026-08-01+02:00"},
+                {"publication-number": "999999-2026",
+                 "publication-date": "2026-08-02+02:00"},
+            ],
+            "totalNoticeCount": 2,
+        }
+
+    async def fake_fetch(client, gate, number):
+        fetched.append(number)
+        return None
+
+    monkeypatch.setattr(procurement, "_search", fake_search)
+    monkeypatch.setattr(procurement, "_fetch_notice", fake_fetch)
+    await procurement.ingest(days_back=30)
+
+    assert stored_number not in fetched, "a known notice must not be re-fetched"
+    assert "999999-2026" in fetched, "an unseen notice must still be fetched"
+    await close_pool()

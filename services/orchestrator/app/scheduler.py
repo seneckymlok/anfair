@@ -52,9 +52,20 @@ POOL_GROWTH_UNITS = 3000
 # several nights instead. The lane no-ops once its cursor passes the ceiling,
 # so the job costs one cheap query a tick forever after.
 POOL_BACKFILL_UNITS = 8000
-# The award feed only needs the days since the last successful pull, but a
-# wider window is nearly free and heals a few missed days after downtime.
-TED_WINDOW_DAYS = 7
+# How far back the award feed re-reads on every pull.
+#
+# Seven days was too narrow, and the gap it left was silent. Production went
+# from 2026-08-11 to 2026-08-21 with no awards at all while TED held 101 for
+# those dates: notices reach the API days after their publication date, so a
+# window that only just covers the interval between runs keeps missing the
+# ones that arrived late -- and once a day falls outside the window it is
+# never looked at again.
+#
+# Thirty days is now genuinely cheap, because procurement.ingest skips notices
+# it has already stored instead of re-fetching the whole window. The catch-up
+# run that found this read 213 notices to store 21; the same run today reads
+# only what is new.
+TED_WINDOW_DAYS = 30
 # Companies whose website is looked up per background pass. Measured at ~58 a
 # minute, so this is about four minutes of work — short enough not to hold up
 # the watch sweep, which runs from the same tick.

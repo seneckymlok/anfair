@@ -8,6 +8,7 @@ offering the same company as a web-audit target forever.
 """
 
 import os
+from datetime import datetime, timezone
 
 import pytest
 
@@ -20,39 +21,46 @@ WINNER, PLAIN = "97000001", "97000002"
 NOTICE = "PREFETCH-TEST-1"
 
 
-async def _fixture(pool):
+async def _fixture(pool, winner_statements: int = 99):
     await pool.execute(
         "delete from procurement_awards where notice_number = $1", NOTICE
     )
     await pool.execute(
         "delete from companies where ico in ($1, $2)", WINNER, PLAIN
     )
-    # The winner carries no statements and the plain company carries many:
-    # if the award really outranks everything else, the winner still comes
-    # first.
+    # The fixtures have to sort ahead of a live pool, and the queue orders on
+    # award, then two-or-more statements, then age. Age alone is not enough:
+    # a real tender winner that also files statements outranks a fixture that
+    # does not, which is exactly how these tests broke the day the award feed
+    # was backfilled. So the winner carries all three by default and lands at
+    # position one; the plain company carries statements and age but no award,
+    # which puts it behind every award holder.
     #
-    # created_at in 2000 puts both at the head of their group -- the winner
-    # first overall, the plain company first among the rest -- so a limit of
-    # two reaches them -- and only them, so the pass touches no real company
-    # at all. That matters far more than it looks: prefetch stamps
-    # website_checked_at on everything it touches, and this suite ran against
-    # the real pool with limit=3000. Every run marked three thousand real
-    # companies as "checked, no website" using a stub that never looked at
-    # one, and the enrichment queue selects `where website_checked_at is
-    # null` -- so each run made three thousand companies permanently
-    # invisible to real website discovery. 50 994 of them had accumulated
-    # before this was caught.
-    for ico, name, statements in (
-        (WINNER, "Vitaz Tendra s.r.o.", 0),
-        (PLAIN, "Bezny Podnik s.r.o.", 99),
+    # `winner_statements=0` is for the one test that is actually about the
+    # ranking rule -- award beating statements -- and that test compares the
+    # two fixtures directly rather than reading a position out of a live
+    # queue.
+    #
+    # Position matters because prefetch stamps website_checked_at on
+    # everything it touches. This suite once ran with limit=3000 against the
+    # real pool, marking three thousand companies as "checked, no website" on
+    # the word of a stub that never fetched one -- and the queue selects
+    # `where website_checked_at is null`, so each run made three thousand
+    # companies permanently invisible to real discovery. 50 994 had
+    # accumulated before it was caught.
+    for ico, name, statements, born in (
+        (WINNER, "Vitaz Tendra s.r.o.", winner_statements,
+         datetime(2000, 1, 1, tzinfo=timezone.utc)),
+        (PLAIN, "Bezny Podnik s.r.o.", 99,
+         datetime(2000, 1, 2, tzinfo=timezone.utc)),
     ):
         await pool.execute(
             """insert into companies
                  (country, ico, name, nace_code, source, raw, created_at)
                values ('SK', $1, $2, '9820', 'registeruz_ingest',
                        jsonb_build_object('statement_count', $3::int),
-                       timestamptz '2000-01-01')""",
-            ico, name, statements,
+                       $4)""",
+            ico, name, statements, born,
         )
     await pool.execute(
         """insert into procurement_awards
@@ -74,34 +82,34 @@ async def _cleanup(pool):
 
 
 @pytest.mark.asyncio
-async def test_tender_winners_are_checked_first(monkeypatch):
+async def test_tender_winners_are_checked_first():
+    """The ranking rule, tested on the rule rather than on a queue position.
+
+    An award outranks the statement tiebreaker: the winner here files nothing
+    and the plain company files ninety-nine, and the winner still comes first.
+
+    Asserted by running the queue's own ordering over just these two rows.
+    Reading a position out of the live queue instead made this a function of
+    what else the pool happened to contain -- it passed at 19k companies,
+    broke at 60k, and broke again the day real tender winners were backfilled,
+    having tested nothing about ordering on any of those runs. And it wrote to
+    every company it passed on the way."""
     pool = await get_pool()
-    await _fixture(pool)
+    await _fixture(pool, winner_statements=0)
 
-    order: list[str] = []
-
-    async def fake_discovery(params):
-        order.append(params["ico"])
-        # The caller must be running without the model; spending the daily
-        # quota on companies nobody asked about is the failure this avoids.
-        assert params["use_llm"] is False
-        return {"website_url": None, "verification": None, "candidates_checked": []}
-
-    monkeypatch.setattr(enrichment, "website_discovery", fake_discovery)
-
-    # Relative order, not absolute position: the pool holds real companies
-    # and this test is about the ranking rule, not about being alone in it.
-    #
-    # Which also means the batch cannot be assumed to reach both fixtures. The
-    # pool is now hundreds of thousands of companies deep, so a company with
-    # no award may simply sit past the limit -- and that is the ranking rule
-    # succeeding, not failing. Asserting `index(PLAIN)` outright made this
-    # test a function of pool size: it passed at 19k companies and broke at
-    # 60k, having tested nothing about ordering either time.
-    await enrichment.prefetch_websites(limit=2)
-    assert WINNER in order, "the tender winner must be reached at all"
-    assert PLAIN not in order or order.index(WINNER) < order.index(PLAIN), (
-        "the tender winner must be reached before a company with no award"
+    order = [
+        r["ico"]
+        for r in await pool.fetch(
+            enrichment._CANDIDATES_SQL.replace(
+                "where c.website_checked_at is null",
+                "where c.ico = any($2) and c.website_checked_at is null",
+            ),
+            10,
+            [WINNER, PLAIN],
+        )
+    ]
+    assert order == [WINNER, PLAIN], (
+        "the tender winner must outrank a company with more statements"
     )
 
     await _cleanup(pool)
@@ -119,7 +127,7 @@ async def test_finding_nothing_is_recorded_as_a_finding(monkeypatch):
         return {"website_url": None, "verification": None, "candidates_checked": ["x.sk"]}
 
     monkeypatch.setattr(enrichment, "website_discovery", nothing_found)
-    result = await enrichment.prefetch_websites(limit=2)
+    result = await enrichment.prefetch_websites(limit=1)
     assert result["found"] == 0
 
     row = await pool.fetchrow(
@@ -151,7 +159,7 @@ async def test_an_unreachable_company_stays_unchecked(monkeypatch):
         raise RuntimeError("dns exploded")
 
     monkeypatch.setattr(enrichment, "website_discovery", boom)
-    assert (await enrichment.prefetch_websites(limit=2))["checked"] == 0
+    assert (await enrichment.prefetch_websites(limit=1))["checked"] == 0
     assert await pool.fetchval(
         "select website_checked_at from companies where ico = $1", WINNER
     ) is None

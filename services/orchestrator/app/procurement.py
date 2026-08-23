@@ -200,10 +200,29 @@ async def ingest(days_back: int = 30) -> dict:
                 break
             page += 1
 
-        log.info("TED: %d award notices since %s", len(notices), since)
+        # Notices already stored are not fetched again. Every run used to pull
+        # the XML for the whole window regardless -- a 20-day catch-up read
+        # 213 notices to learn that 192 of them were already in the pool --
+        # which is what made a wide window expensive and forced it narrow.
+        #
+        # Safe because a TED notice is immutable: a correction is published as
+        # a new number rather than by editing the old one, so re-reading one
+        # already parsed can only produce what is already stored.
+        known = {
+            r["notice_number"]
+            for r in await pool.fetch(
+                "select notice_number from procurement_awards "
+                "where notice_number = any($1)",
+                [number for number, _ in notices],
+            )
+        }
+        fresh = [(number, pub) for number, pub in notices if number not in known]
+        log.info("TED: %d award notices since %s, %d not yet stored",
+                 len(notices), since, len(fresh))
         documents = await asyncio.gather(
-            *(_fetch_notice(client, gate, number) for number, _ in notices)
+            *(_fetch_notice(client, gate, number) for number, _ in fresh)
         )
+        notices = fresh
 
     stored = 0
     unattributable = 0
