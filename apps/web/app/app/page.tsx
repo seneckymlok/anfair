@@ -30,18 +30,30 @@ const LEAD_SELECT = `id, status, priority_score, priority_flag, signals, lens_id
 
 export default async function Home() {
   const supabase = await supabaseServer();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // Both at once. The membership query does not need the getUser() result --
+  // it authenticates from the same cookie -- so awaiting them in sequence
+  // spent a whole round trip waiting for nothing. The database is in Ireland
+  // and the functions run there too (see vercel.json), but a round trip is
+  // still a round trip and this page had six of them stacked.
+  //
+  // Order of the redirects is unchanged: an unauthenticated caller reads no
+  // membership under RLS anyway, and is sent to /login before that matters.
+  const [
+    {
+      data: { user },
+    },
+    { data: membership },
+  ] = await Promise.all([
+    supabase.auth.getUser(),
+    // The organisation's own columns come back with the membership row that
+    // already joins to it.
+    supabase
+      .from("organization_members")
+      .select("org_id, organizations(name, sender_name)")
+      .limit(1)
+      .maybeSingle(),
+  ]);
   if (!user) redirect("/login");
-
-  // One round trip, not two: the organisation's own columns come back with the
-  // membership row that already joins to it.
-  const { data: membership } = await supabase
-    .from("organization_members")
-    .select("org_id, organizations(name, sender_name)")
-    .limit(1)
-    .maybeSingle();
   if (!membership) redirect("/onboarding");
 
   const org = membership.organizations as unknown as {
@@ -179,16 +191,37 @@ export default async function Home() {
   )
     .toISOString()
     .slice(0, 10);
-  const { data: awards } = icos.length
-    ? await supabase
-        .from("procurement_awards")
-        .select(
-          "notice_number, winner_ico, buyer_name, title, amount, currency, publication_date, source_url",
-        )
-        .in("winner_ico", icos)
-        .gte("publication_date", sinceAward)
-        .order("publication_date", { ascending: false })
-    : { data: [] };
+  // Contacts hang off the company; awards hang off its ICO. Neither needs the
+  // other, and they used to be awaited one after the other -- a whole round
+  // trip spent waiting on an unrelated query. Both derive from `leads`, which
+  // is already in hand, so they go together.
+  const companyIds = [
+    ...new Set(
+      (leads ?? [])
+        .map((l) => (l.companies as unknown as { id?: string } | null)?.id)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const [{ data: awards }, { data: contactRows }] = await Promise.all([
+    icos.length
+      ? supabase
+          .from("procurement_awards")
+          .select(
+            "notice_number, winner_ico, buyer_name, title, amount, currency, publication_date, source_url",
+          )
+          .in("winner_ico", icos)
+          .gte("publication_date", sinceAward)
+          .order("publication_date", { ascending: false })
+      : Promise.resolve({ data: [] }),
+    companyIds.length
+      ? supabase
+          .from("contacts")
+          .select(
+            "company_id, kind, value, role, source_kind, source_url, confidence",
+          )
+          .in("company_id", companyIds)
+      : Promise.resolve({ data: [] }),
+  ]);
   // Newest first above, so the first row per company wins.
   const awardByIco = new Map<string, AwardRow>();
   for (const a of awards ?? []) {
@@ -201,21 +234,6 @@ export default async function Home() {
     }
   }
 
-  // Contacts hang off the company, so they are fetched for the page's
-  // companies in one go and mapped back, like awards.
-  const companyIds = [
-    ...new Set(
-      (leads ?? [])
-        .map((l) => (l.companies as unknown as { id?: string } | null)?.id)
-        .filter((id): id is string => Boolean(id)),
-    ),
-  ];
-  const { data: contactRows } = companyIds.length
-    ? await supabase
-        .from("contacts")
-        .select("company_id, kind, value, role, source_kind, source_url, confidence")
-        .in("company_id", companyIds)
-    : { data: [] };
   const contactsByCompany = new Map<string, ContactRow[]>();
   for (const c of contactRows ?? []) {
     const list = contactsByCompany.get(c.company_id as string) ?? [];
