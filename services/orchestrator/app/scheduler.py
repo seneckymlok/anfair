@@ -26,7 +26,15 @@ import asyncio
 import logging
 import time
 
-from . import domains, enrichment, prequalify, procurement, sourcing, watches
+from . import (
+    contacts,
+    domains,
+    enrichment,
+    prequalify,
+    procurement,
+    sourcing,
+    watches,
+)
 from .db import close_pool, get_pool
 
 log = logging.getLogger("anfair.scheduler")
@@ -101,6 +109,16 @@ async def _domain_verify() -> dict:
     return await domains.verify_candidates()
 
 
+async def _contact_prefetch() -> dict:
+    """Read company sites for an email or phone, ahead of anybody needing one.
+
+    Paced like website_prefetch rather than like the free index passes: this
+    one fetches two or three pages per company against a different host each
+    time, so the batch is politeness to many small sites rather than
+    throughput against one."""
+    return await contacts.prefetch_contacts()
+
+
 async def _watch_sweep() -> dict:
     return await watches.sweep()
 
@@ -120,6 +138,7 @@ JOBS = {
     "domain_index_refresh": _domain_index_refresh,
     "domain_match": _domain_match,
     "domain_verify": _domain_verify,
+    "contact_prefetch": _contact_prefetch,
     "watch_sweep": _watch_sweep,
     "website_prefetch": _website_prefetch,
     "pool_prequalify": _pool_prequalify,
