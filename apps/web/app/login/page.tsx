@@ -5,18 +5,35 @@ import { useRouter } from "next/navigation";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { Wordmark } from "@/components/Logo";
 
+// Where a bare username lives. One place, so the login form and
+// scripts/pridaj-clena.sql cannot drift apart.
+const TEAM_DOMAIN = "stproject.eu";
+
 export default function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
-  const [email, setEmail] = useState("");
+  const [identity, setIdentity] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // The team signs in with a name, not an address. Supabase Auth has no
+  // concept of a username, so the address is derived here and never typed:
+  // "janka" becomes janka@stproject.eu.
+  //
+  // An input containing "@" is passed through untouched, which is what keeps
+  // the owner's own account reachable -- it is a gmail address and would be
+  // mangled by appending anything.
+  function toEmail(input: string) {
+    const value = input.trim().toLowerCase();
+    return value.includes("@") ? value : `${value}@${TEAM_DOMAIN}`;
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const email = toEmail(identity);
     const supabase = supabaseBrowser();
     const { error } =
       mode === "signin"
@@ -47,11 +64,15 @@ export default function LoginPage() {
 
         <form onSubmit={submit} className="mt-10 space-y-3 text-left">
           <input
-            type="email"
+            type="text"
             required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@agency.sk"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            autoComplete="username"
+            value={identity}
+            onChange={(e) => setIdentity(e.target.value)}
+            placeholder="meno"
             className="t w-full rounded-xl border border-edge bg-surface px-4 py-3 text-[14px] outline-none placeholder:text-faint focus:border-edge-2"
           />
           <input
@@ -60,7 +81,7 @@ export default function LoginPage() {
             minLength={8}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="password"
+            placeholder="heslo"
             className="t w-full rounded-xl border border-edge bg-surface px-4 py-3 text-[14px] outline-none placeholder:text-faint focus:border-edge-2"
           />
           {error && (
@@ -73,7 +94,7 @@ export default function LoginPage() {
             disabled={busy}
             className="t w-full rounded-xl bg-ink px-4 py-3 text-[14px] font-semibold text-bg hover:bg-white disabled:opacity-40"
           >
-            {busy ? "…" : mode === "signin" ? "Sign in" : "Create account"}
+            {busy ? "…" : mode === "signin" ? "Prihlásiť sa" : "Vytvoriť účet"}
           </button>
         </form>
 
