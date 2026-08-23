@@ -25,6 +25,7 @@ not select it" is a weaker claim than "it is not there".
 import os
 import uuid
 
+import httpx
 import pytest
 
 os.environ["ANFAIR_RUN_WORKER"] = "0"
@@ -455,3 +456,52 @@ async def test_dead_domains_at_the_tail_are_not_mistaken_for_an_outage(monkeypat
     assert charged == 1, "the attempt must actually be spent, or this loops"
     await pool.execute("delete from companies where ico = any($1)", icos)
     await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_raises_is_still_accounted_for(monkeypatch):
+    """Every row taken from the queue must produce an outcome.
+
+    An uncaught exception used to drop the row from `outcomes` entirely: never
+    settled, never deferred, its attempt never spent -- so it returned to the
+    queue forever. And because `checked` counted outcomes rather than rows, a
+    batch where everything raised looked exactly like an empty queue, which is
+    how the supervisor announced COMPLETE with a candidate still waiting.
+
+    Found live: mabo.sk/kontakt redirects to a malformed Location, and
+    httpx.InvalidURL is not an httpx.HTTPError."""
+    pool = await get_pool()
+    ico = "60000095"
+    await _candidate(pool, ico, "Vybuchujuca firma s.r.o.", "x.sk")
+
+    async def explode(client, url):
+        raise httpx.InvalidURL("malformed redirect")
+
+    monkeypatch.setattr(domains, "_fetch_text", explode)
+    result = await domains.verify_candidates(limit=1)
+
+    assert result["checked"] == 1, "a row that raised was still taken from the queue"
+    row = await pool.fetchrow(
+        """select website_candidate_attempts from companies where ico = $1""",
+        ico,
+    )
+    assert row["website_candidate_attempts"] == 1, "the attempt must be spent"
+    await pool.execute("delete from companies where ico = $1", ico)
+    await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_redirect_reads_as_unreachable():
+    """`_fetch_text` promises None when a page cannot be read, and a redirect
+    it cannot follow is exactly that. httpx raises InvalidURL rather than an
+    HTTPError for it, so the original except clause let it escape."""
+    # Taken from app.domains, which imports the function directly:
+    # `app.scrapers` re-exports a *function* named website_discovery, which
+    # shadows the module of the same name and makes the module path unusable.
+    from app.domains import _fetch_text
+
+    class _Raises:
+        async def get(self, url):
+            raise httpx.InvalidURL("For absolute URLs, path must be empty ...")
+
+    assert await _fetch_text(_Raises(), "https://x.sk/kontakt") is None

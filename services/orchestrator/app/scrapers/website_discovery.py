@@ -223,7 +223,12 @@ async def _fetch_text(client: httpx.AsyncClient, url: str) -> tuple[str, str] | 
     onto a directory domain."""
     try:
         resp = await client.get(url)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL):
+        # InvalidURL is not an HTTPError. httpx raises it while *following* a
+        # redirect whose Location header is malformed -- real sites do this
+        # (mabo.sk/kontakt did) -- and uncaught it escapes a function whose
+        # whole contract is "None when unreachable". Which is what a page we
+        # cannot follow is.
         return None
     if resp.status_code >= 400:
         return None

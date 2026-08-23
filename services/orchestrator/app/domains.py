@@ -373,6 +373,25 @@ async def verify_candidates(limit: int = VERIFY_BATCH) -> dict:
     ) as client:
 
         async def one(row):
+            try:
+                await _one(row)
+            except Exception:
+                # Every row taken from the queue must produce an outcome. An
+                # exception used to drop the row from `outcomes` entirely: it
+                # was never settled, never deferred, and its attempt was never
+                # spent, so it returned to the queue forever -- and because
+                # `checked` counted outcomes rather than rows, a batch where
+                # everything raised was indistinguishable from an empty queue.
+                # That is how the supervisor reported COMPLETE with work left.
+                log.warning("verification raised for %s", row["ico"],
+                            exc_info=True)
+                outcomes.append((
+                    row["id"], None, None, True,
+                    row["website_candidate_attempts"] + 1
+                    >= MAX_VERIFY_ATTEMPTS,
+                ))
+
+        async def _one(row):
             domain = row["website_candidate"]
             ico_re = ico_pattern(row["ico"])
             name_base = normalize_name(row["name"])
@@ -431,7 +450,7 @@ async def verify_candidates(limit: int = VERIFY_BATCH) -> dict:
             "update companies set website_candidate_at = now() where id = $1",
             [(i,) for i, *_ in outcomes],
         )
-        return {"checked": len(outcomes), "verified": 0, "disproved": 0,
+        return {"checked": len(rows), "verified": 0, "disproved": 0,
                 "unreachable": len(outcomes), "given_up": 0, "blip": True}
 
     # An unreachable candidate on its last allowed attempt is settled rather
@@ -475,7 +494,10 @@ async def verify_candidates(limit: int = VERIFY_BATCH) -> dict:
 
     verified = sum(1 for _, _, v in settled if v)
     given_up = sum(1 for *_, unread, spent in outcomes if unread and spent)
-    return {"checked": len(outcomes), "verified": verified,
+    # len(rows), not len(outcomes): what was taken from the queue. The caller
+    # stops when this is zero, so it has to mean "the queue is empty" and
+    # nothing else.
+    return {"checked": len(rows), "verified": verified,
             "disproved": len(settled) - verified - given_up,
             "unreachable": len(deferred), "given_up": given_up}
 
