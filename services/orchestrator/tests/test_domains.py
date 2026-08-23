@@ -406,6 +406,7 @@ async def test_a_batch_that_fails_entirely_costs_no_attempts(monkeypatch):
     await pool.execute("delete from companies where ico = any($1)", icos)
     for ico in icos:
         await _candidate(pool, ico, f"Firma {ico} s.r.o.", "x.sk")
+    # Controls unreachable too -> genuinely our outage.
     monkeypatch.setattr(domains, "_fetch_text", _serves(None))
     monkeypatch.setattr(domains, "_BLIP_FLOOR", 3)
 
@@ -418,5 +419,39 @@ async def test_a_batch_that_fails_entirely_costs_no_attempts(monkeypatch):
     assert all(r["website_candidate_attempts"] == 0 for r in kept), (
         "our own outage must not spend their attempts"
     )
+    await pool.execute("delete from companies where ico = any($1)", icos)
+    await close_pool()
+
+
+@pytest.mark.asyncio
+async def test_dead_domains_at_the_tail_are_not_mistaken_for_an_outage(monkeypatch):
+    """The state that broke the first version of the blip rule.
+
+    The queue drains good candidates first, so at the tail every remaining
+    candidate is a dead domain and an all-unreachable batch is simply the
+    truth. Assuming an outage there refunds the attempt every time and the
+    pass loops on the same rows forever -- observed live: 199 candidates
+    recycled indefinitely at 73% while the network was demonstrably fine.
+
+    A reachable control is what tells the two apart."""
+    pool = await get_pool()
+    icos = [f"600000{n}" for n in (92, 93, 94)]
+    await pool.execute("delete from companies where ico = any($1)", icos)
+    for ico in icos:
+        await _candidate(pool, ico, f"Mrtva {ico} s.r.o.", "x.sk")
+
+    async def dead_sites_live_network(client, url):
+        # The controls answer; the candidates do not.
+        return ("https://control", "ok") if url in domains._BLIP_CONTROLS else None
+
+    monkeypatch.setattr(domains, "_fetch_text", dead_sites_live_network)
+    monkeypatch.setattr(domains, "_BLIP_FLOOR", 3)
+
+    result = await domains.verify_candidates(limit=3)
+    assert not result.get("blip"), "a live network means these are really dead"
+    charged = await pool.fetchval(
+        """select min(website_candidate_attempts) from companies
+             where ico = any($1)""", icos)
+    assert charged == 1, "the attempt must actually be spent, or this loops"
     await pool.execute("delete from companies where ico = any($1)", icos)
     await close_pool()

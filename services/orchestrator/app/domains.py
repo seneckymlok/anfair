@@ -306,13 +306,25 @@ _VERIFY_CONCURRENCY = 8
 # attempts across separate passes is enough that an afternoon of downtime does
 # not write a real site off.
 MAX_VERIFY_ATTEMPTS = 3
-# A batch where *every* fetch failed is this machine's problem, not two
-# hundred companies going offline in the same second. Measured over 199 live
-# batches, 8 of them (4%) came back 195-200 unreachable while the normal range
-# is 0-120 -- a local network blip, and counting it would spend a real site's
-# attempts on our own connectivity. Such a batch is retried without charge.
-# The floor keeps the rule from firing on a tail batch of two.
+# A batch where *every* fetch failed may be this machine's problem rather than
+# two hundred companies going offline in the same second. May be -- and the
+# first version of this rule assumed it, which was wrong in the one state that
+# matters. Mid-queue an all-unreachable batch really is a local blip (measured:
+# 8 of 199 batches came back 195-200 unreachable while the normal range is
+# 0-120). But the queue drains good candidates first, so at the tail *every*
+# remaining candidate is a dead domain and an all-unreachable batch is simply
+# the truth. Assuming a blip there refunded the attempt every time and the
+# pass looped on the same 199 rows forever -- the exact infinite queue
+# MAX_VERIFY_ATTEMPTS exists to prevent, reintroduced by the rule meant to
+# refine it.
+#
+# So it is checked instead of assumed. Two hosts that are reliably up are
+# fetched; a blip is only declared when those fail too. Two, not one, because
+# a single control conflates "our network is down" with "that one site is
+# down" -- tatrabanka.sk was unreachable during this very diagnosis while the
+# network was fine.
 _BLIP_FLOOR = 20
+_BLIP_CONTROLS = ("https://sk-nic.sk", "https://eset.sk")
 
 _VERIFY_SQL = """
 select id, ico, name, website_candidate, website_candidate_attempts
@@ -399,10 +411,21 @@ async def verify_candidates(limit: int = VERIFY_BATCH) -> dict:
     # every one of these companies at once. Requeue without charging an
     # attempt, and report it so a run of these is visible rather than looking
     # like the register is full of dead sites.
-    blip = (
+    blip = False
+    if (
         len(outcomes) >= _BLIP_FLOOR
         and all(unread for *_, unread, _spent in outcomes)
-    )
+    ):
+        async with httpx.AsyncClient(
+            timeout=_TIMEOUT, follow_redirects=True, headers={"User-Agent": _UA}
+        ) as probe:
+            reached = await asyncio.gather(
+                *(_fetch_text(probe, url) for url in _BLIP_CONTROLS),
+                return_exceptions=True,
+            )
+        # Every control unreachable too: it is us. Any control answering means
+        # the network is fine and these candidates are simply dead.
+        blip = all(isinstance(r, Exception) or r is None for r in reached)
     if blip:
         await pool.executemany(
             "update companies set website_candidate_at = now() where id = $1",
