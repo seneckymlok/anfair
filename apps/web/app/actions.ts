@@ -748,3 +748,67 @@ export async function clarifyHunt(
     balance: body.credit_balance as number,
   };
 }
+
+/** Take a lead, or give it back.
+ *
+ * Ownership is what makes a shared pipeline divisible: without it there is no
+ * "Janka's lead", so two people can call the same company on the same morning
+ * and neither can be credited for the ones they win.
+ *
+ * Deliberately thin. Who may claim what is decided by the row-level policy in
+ * migration 0040 -- a member may take an unclaimed lead or work one already
+ * theirs, and cannot hand a lead to somebody else -- so re-checking it here
+ * would be a second copy of the rule, free to drift from the one that
+ * actually binds. A refused claim comes back as a policy error, not as a
+ * check this function forgot to write.
+ */
+export async function claimLead(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const leadId = String(formData.get("lead_id") ?? "");
+  const release = String(formData.get("release") ?? "") === "1";
+
+  const supabase = await supabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { ok: false, message: "Neprihlásený." };
+
+  const { data: lead } = await supabase
+    .from("leads")
+    .select("id, org_id, assigned_to")
+    .eq("id", leadId)
+    .maybeSingle();
+  if (!lead) return { ok: false, message: "Lead sa nenašiel." };
+
+  const { error } = await supabase
+    .from("leads")
+    .update({
+      assigned_to: release ? null : user.id,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", leadId);
+  // The policy's `with check` refuses a member releasing somebody else's
+  // lead, which surfaces here rather than as a silent no-op.
+  if (error) return { ok: false, message: error.message };
+
+  // Recorded as an event so the history reads as one story: 0033 made
+  // to_status nullable precisely so a note-only entry like this is expressible
+  // without inventing a status change that did not happen.
+  await supabase.from("lead_events").insert({
+    lead_id: leadId,
+    org_id: lead.org_id,
+    actor_user_id: user.id,
+    from_status: null,
+    to_status: null,
+    note: release ? "uvoľnil lead" : "prevzal lead",
+  });
+
+  revalidatePath("/kniha");
+  revalidatePath("/app");
+  return {
+    ok: true,
+    message: release ? "Lead uvoľnený." : "Lead je tvoj.",
+  };
+}

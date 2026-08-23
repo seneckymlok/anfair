@@ -53,7 +53,7 @@ export default async function LibraryPage() {
     supabase
       .from("leads")
       .select(
-        `id, status, priority_score, priority_flag, signals, notes, created_at, updated_at,
+        `id, status, priority_score, priority_flag, signals, notes, created_at, updated_at, assigned_to,
          companies(id, name, ico, country, website_url, website_verification),
          lenses(priority_threshold, signal_weights),
          drafts(id)`,
@@ -114,6 +114,7 @@ export default async function LibraryPage() {
         priority_threshold: number;
         signal_weights: Record<string, number>;
       } | null,
+      assigned_to: (row.assigned_to as string | null) ?? null,
       hasDraft: ((row.drafts as unknown as { id: string }[]) ?? []).length > 0,
       hasContact: company ? reachable.has(company.id) : false,
     };
@@ -144,6 +145,7 @@ export default async function LibraryPage() {
         leads={leads}
         folders={folders}
         folderMembership={folderMembership}
+        currentUserId={user.id}
       />
     </AppShell>
   );

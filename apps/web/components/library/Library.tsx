@@ -61,6 +61,8 @@ export type LibraryLead = {
   lens: { priority_threshold: number; signal_weights: Record<string, number> } | null;
   hasDraft: boolean;
   hasContact: boolean;
+  /** Who is working this lead; null means unclaimed and free to take. */
+  assigned_to: string | null;
 };
 
 /** Pipeline order, not alphabetical: the rail should read like the journey a
@@ -81,9 +83,15 @@ export function Library({
   leads,
   folders,
   folderMembership,
+  currentUserId,
 }: {
   leads: LibraryLead[];
   folders: Folder[];
+  /** The signed-in person, so a lead can be shown as mine, somebody else's,
+   * or free to take. Passed down rather than read from the browser client:
+   * the page already knows, and a second auth round trip in the panel would
+   * be a round trip for something already in hand. */
+  currentUserId: string;
   /** lead id -> folder ids. Passed as a map so filtering by folder and showing
    * a lead's own folders both read from one source. */
   folderMembership: Record<string, string[]>;
@@ -563,6 +571,7 @@ export function Library({
           <LeadDetail
             lead={selected}
             todo={todos.get(selected.id)}
+            currentUserId={currentUserId}
             onClose={() => select(null)}
           />
         ) : (

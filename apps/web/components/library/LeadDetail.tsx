@@ -17,6 +17,7 @@ import { startTransition, useActionState, useEffect, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import {
   addLeadNote,
+  claimLead,
   savePinnedNote,
   updateLeadStatus,
   type ActionState,
@@ -81,10 +82,12 @@ type Dossier = {
 export function LeadDetail({
   lead,
   todo,
+  currentUserId,
   onClose,
 }: {
   lead: LibraryLead;
   todo?: TodoReason;
+  currentUserId: string;
   onClose: () => void;
 }) {
   const [dossier, setDossier] = useState<Dossier | null>(null);
@@ -93,6 +96,8 @@ export function LeadDetail({
     null,
   );
   const steps = NEXT[lead.status] ?? [];
+  const mine = lead.assigned_to === currentUserId;
+  const takenByOther = Boolean(lead.assigned_to) && !mine;
 
   useEffect(() => {
     let live = true;
@@ -246,6 +251,8 @@ export function LeadDetail({
             ✕
           </button>
         </div>
+
+        <Ownership lead={lead} mine={mine} takenByOther={takenByOther} />
 
         <PinnedNote lead={lead} />
 
@@ -411,6 +418,60 @@ function Skeleton({ rows }: { rows: number }) {
 
 /** Editable in place, and only offered as a save when it has actually changed —
  * a button that does nothing is worse than no button. */
+/** Who owns this lead, and the one action that changes it.
+ *
+ * Shown even when unclaimed -- especially then, because an unclaimed lead is
+ * the shared pool and taking one is the whole point. A lead somebody else
+ * holds says so and offers nothing: migration 0040's policy would refuse the
+ * write anyway, and a button that exists only to fail is worse than no button.
+ */
+function Ownership({
+  lead,
+  mine,
+  takenByOther,
+}: {
+  lead: LibraryLead;
+  mine: boolean;
+  takenByOther: boolean;
+}) {
+  const [state, action, pending] = useActionState<ActionState | null, FormData>(
+    claimLead,
+    null,
+  );
+
+  if (takenByOther) {
+    return (
+      <p className="mt-4 text-[12.5px] text-faint">
+        Na tomto leade už niekto pracuje.
+      </p>
+    );
+  }
+
+  return (
+    <form action={action} className="mt-4 flex items-center gap-2">
+      <input type="hidden" name="lead_id" value={lead.id} />
+      <input type="hidden" name="release" value={mine ? "1" : "0"} />
+      <button
+        disabled={pending}
+        className={
+          mine
+            ? "t rounded-full border border-edge px-3 py-1.5 text-[12.5px] text-faint hover:border-edge-2 hover:text-ink disabled:opacity-40"
+            : "t rounded-full bg-ink px-3 py-1.5 text-[12.5px] font-semibold text-bg hover:bg-white disabled:opacity-40"
+        }
+      >
+        {pending ? "…" : mine ? "Uvoľniť" : "Beriem si ho"}
+      </button>
+      {mine && (
+        <span className="text-[12.5px] text-faint">Pracuješ na ňom ty.</span>
+      )}
+      {state && !state.ok && (
+        <span className="text-[12.5px] text-danger">{state.message}</span>
+      )}
+    </form>
+  );
+}
+
+
 function PinnedNote({ lead }: { lead: LibraryLead }) {
   const [state, action, saving] = useActionState<ActionState | null, FormData>(
     savePinnedNote,
