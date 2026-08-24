@@ -830,6 +830,31 @@ export type CallCard = {
 
 export type CallCategory = { division: string; n: number };
 
+export type Score = {
+  user_id: string;
+  username: string;
+  clients_week: number;
+  clients_total: number;
+  calls_week: number;
+  interested_week: number;
+  streak: number;
+};
+
+/** Per-person counts for the whole team.
+ *
+ * Aggregates only. 0040 hides members' leads from each other and this must not
+ * become the hole in it, so every field here is a count or a name -- seeing
+ * that somebody won three this week says nothing about which companies.
+ */
+export async function scoreboard(): Promise<Score[]> {
+  const supabase = await supabaseServer();
+  const org = await currentOrg(supabase);
+  if (!org) return [];
+  const { data, error } = await supabase.rpc("scoreboard", { p_org: org });
+  if (error) throw new Error(error.message);
+  return (data as Score[] | null) ?? [];
+}
+
 export type CompanyHit = {
   id: string;
   ico: string;

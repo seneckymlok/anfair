@@ -2,7 +2,9 @@ import { redirect } from "next/navigation";
 
 import { AppShell } from "@/components/AppShell";
 import { MyLeads, type MyLead } from "@/components/call/MyLeads";
-import { signOut } from "@/app/actions";
+import { scoreboard, signOut } from "@/app/actions";
+import { Leaderboard } from "@/components/call/Leaderboard";
+import { ScoreStrip } from "@/components/call/ScoreStrip";
 import { supabaseServer } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -18,16 +20,19 @@ export default async function MyPage() {
     supabase.auth.getUser(),
     supabase
       .from("organization_members")
-      .select("org_id, organizations(name)")
+      .select("org_id, organizations(name, weekly_client_target)")
       .limit(1)
       .maybeSingle(),
   ]);
   if (!user) redirect("/login");
   if (!membership) redirect("/onboarding");
 
-  const org = membership.organizations as unknown as { name: string | null } | null;
+  const org = membership.organizations as unknown as {
+    name: string | null;
+    weekly_client_target: number | null;
+  } | null;
 
-  const [{ data: leadRows }, { data: wallet }] = await Promise.all([
+  const [{ data: leadRows }, { data: wallet }, scores] = await Promise.all([
     supabase
       .from("leads")
       .select("id, status, updated_at, companies(id, name, municipality)")
@@ -39,6 +44,7 @@ export default async function MyPage() {
       .select("balance_credits")
       .eq("org_id", membership.org_id)
       .maybeSingle(),
+    scoreboard(),
   ]);
 
   // Phones for the companies on the page, in one query rather than one per
@@ -84,7 +90,12 @@ export default async function MyPage() {
       userEmail={user.email ?? ""}
       signOut={signOut}
     >
-      <div className="mx-auto max-w-lg px-6 py-10">
+      {/* AppShell's <main> is overflow-hidden so master-detail pages can
+          scroll their panes independently; an ordinary flowing page has to
+          bring its own scroll container or it is simply clipped at the fold.
+          Same wrapper /app and /stav use. */}
+      <div className="scroll-y h-full">
+        <div className="mx-auto max-w-lg px-6 py-10">
         <h1 className="text-center font-serif text-[30px] tracking-tight">
           Moje
         </h1>
@@ -92,7 +103,14 @@ export default async function MyPage() {
           Firmy, ktoré si si zobrala. Keď z niektorej bude klient, klikni.
         </p>
         <div className="mt-8">
+          <ScoreStrip
+            me={scores.find((s) => s.user_id === user.id) ?? null}
+            target={org?.weekly_client_target ?? 3}
+            orgId={membership.org_id}
+          />
           <MyLeads leads={leads} />
+          <Leaderboard scores={scores} meId={user.id} />
+        </div>
         </div>
       </div>
     </AppShell>
