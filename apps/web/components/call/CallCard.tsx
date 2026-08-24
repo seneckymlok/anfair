@@ -14,7 +14,13 @@
  */
 
 import { startTransition, useActionState, useState } from "react";
-import { recordCall, type ActionState, type CallCard as Card } from "@/app/actions";
+import {
+  companyDossier,
+  recordCall,
+  type ActionState,
+  type CallCard as Card,
+} from "@/app/actions";
+import { Dossier, type DossierData } from "@/components/call/Dossier";
 
 function reasons(card: Card): string[] {
   const out: string[] = [];
@@ -33,6 +39,11 @@ export function CallCard({
   onDone: () => void;
 }) {
   const [note, setNote] = useState("");
+  // Loaded on demand rather than with the card: most calls need the three
+  // lines already on screen, and fetching a full dossier for every hand-out
+  // would slow the queue for the minority that open it.
+  const [dossier, setDossier] = useState<DossierData | null>(null);
+  const [loadingDossier, setLoadingDossier] = useState(false);
   const [state, action, pending] = useActionState<ActionState | null, FormData>(
     async (prev, fd) => {
       const result = await recordCall(prev, fd);
@@ -97,11 +108,38 @@ export function CallCard({
           )}
         </div>
 
+        {dossier ? (
+          <div className="mt-4 rounded-2xl border border-edge bg-bg p-4">
+            <Dossier data={dossier} />
+            <button
+              onClick={() => setDossier(null)}
+              className="t mt-3 text-[12.5px] text-faint hover:text-ink"
+            >
+              skryť
+            </button>
+          </div>
+        ) : (
+          <button
+            disabled={loadingDossier}
+            onClick={async () => {
+              setLoadingDossier(true);
+              try {
+                setDossier((await companyDossier(card.company_id)) as DossierData);
+              } finally {
+                setLoadingDossier(false);
+              }
+            }}
+            className="t mt-4 w-full rounded-xl border border-edge px-4 py-2.5 text-[13px] text-muted hover:border-edge-2 hover:text-ink disabled:opacity-40"
+          >
+            {loadingDossier ? "…" : "Celá analýza"}
+          </button>
+        )}
+
         <input
           value={note}
           onChange={(e) => setNote(e.target.value)}
           placeholder="poznámka (nepovinné)"
-          className="t mt-4 w-full rounded-xl border border-edge bg-bg px-3.5 py-2.5 text-[13.5px] outline-none placeholder:text-faint focus:border-edge-2"
+          className="t mt-3 w-full rounded-xl border border-edge bg-bg px-3.5 py-2.5 text-[13.5px] outline-none placeholder:text-faint focus:border-edge-2"
         />
       </div>
 

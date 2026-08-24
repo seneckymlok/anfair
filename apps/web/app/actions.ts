@@ -830,6 +830,47 @@ export type CallCard = {
 
 export type CallCategory = { division: string; n: number };
 
+export type CompanyHit = {
+  id: string;
+  ico: string;
+  name: string;
+  municipality: string | null;
+  nace_code: string | null;
+  website_url: string | null;
+  tech_weak: boolean | null;
+  has_phone: boolean;
+};
+
+/** Find one company by name or by exact ICO.
+ *
+ * Diacritic-insensitive, because Slovak is typed without them at least as
+ * often as with them. Three characters minimum: below that everything matches
+ * and the answer is noise. Backed by a trigram index over the folded name --
+ * unindexed this was a sequential scan at 170ms and climbing with the pool.
+ */
+export async function searchCompanies(query: string): Promise<CompanyHit[]> {
+  const q = query.trim();
+  if (q.length < 3) return [];
+  const supabase = await supabaseServer();
+  const { data, error } = await supabase.rpc("search_companies", {
+    p_query: q,
+    p_limit: 12,
+  });
+  if (error) throw new Error(error.message);
+  return (data as CompanyHit[] | null) ?? [];
+}
+
+/** Everything already gathered about one company. Fetches nothing new and
+ * charges nothing -- the instant half of an analysis. */
+export async function companyDossier(companyId: string) {
+  const supabase = await supabaseServer();
+  const { data, error } = await supabase.rpc("company_dossier", {
+    p_company: companyId,
+  });
+  if (error) throw new Error(error.message);
+  return data as unknown;
+}
+
 async function currentOrg(supabase: Awaited<ReturnType<typeof supabaseServer>>) {
   const { data } = await supabase
     .from("organization_members")

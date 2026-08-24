@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
 import { AutoRefresh } from "@/components/AutoRefresh";
+import { CompanySearch } from "@/components/CompanySearch";
 import { HuntForm } from "@/components/HuntForm";
 import { type Lead } from "@/components/LeadRow";
 import { HuntResults } from "@/components/HuntResults";
@@ -406,6 +407,17 @@ export default async function Home() {
             Koho dnes hľadáme?
           </h1>
           <HuntForm />
+
+          {/* Two different questions, so two inputs rather than one that tries
+              to guess which was meant. The prompt describes a kind of company;
+              this names one. Second because describing is the everyday use and
+              naming is the occasional one. */}
+          <div className="mt-8 border-t border-edge pt-6">
+            <p className="mb-2.5 text-[12px] uppercase tracking-wide text-faint">
+              Alebo hľadaj konkrétnu firmu
+            </p>
+            <CompanySearch />
+          </div>
         </section>
 
         {/* The badge that used to carry this lived in the top bar, which no
