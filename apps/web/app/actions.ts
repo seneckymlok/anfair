@@ -812,3 +812,157 @@ export async function claimLead(
     message: release ? "Lead uvoľnený." : "Lead je tvoj.",
   };
 }
+
+// ── the calling queue ───────────────────────────────────────────────────────
+
+export type CallCard = {
+  company_id: string;
+  name: string;
+  municipality: string | null;
+  website_url: string | null;
+  phone: string | null;
+  tech_weak: boolean | null;
+  footer_year: string | null;
+  https: boolean | null;
+  attempt_id: string;
+};
+
+async function currentOrg(supabase: Awaited<ReturnType<typeof supabaseServer>>) {
+  const { data } = await supabase
+    .from("organization_members")
+    .select("org_id")
+    .limit(1)
+    .maybeSingle();
+  return data?.org_id as string | undefined;
+}
+
+/** The next company to ring, reserved for the caller.
+ *
+ * The picking and the reserving happen inside one SQL function on purpose:
+ * between a select and an insert, two people can be handed the same company,
+ * and a shared pool where both ring the same business on the same morning is
+ * the specific embarrassment this design exists to avoid. See migration 0042.
+ */
+export async function nextCall(): Promise<CallCard | null> {
+  const supabase = await supabaseServer();
+  const org = await currentOrg(supabase);
+  if (!org) return null;
+  const { data, error } = await supabase.rpc("next_call", { p_org: org });
+  if (error) throw new Error(error.message);
+  const row = (data as CallCard[] | null)?.[0];
+  return row ?? null;
+}
+
+/** What came of a call.
+ *
+ * Three outcomes, and only one of them creates anything. "Nobody answered" is
+ * deliberately not a rejection -- the company comes back in two days, up to
+ * three times -- because treating an unanswered phone as a no would burn the
+ * pool at the speed of people's lunch breaks.
+ */
+export async function recordCall(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const attemptId = String(formData.get("attempt_id") ?? "");
+  const companyId = String(formData.get("company_id") ?? "");
+  const outcome = String(formData.get("outcome") ?? "");
+  const note = String(formData.get("note") ?? "").trim() || null;
+
+  if (!["no_answer", "not_interested", "interested"].includes(outcome))
+    return { ok: false, message: "Neznámy výsledok hovoru." };
+
+  const supabase = await supabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const org = await currentOrg(supabase);
+  if (!user || !org) return { ok: false, message: "Neprihlásená." };
+
+  const { error } = await supabase
+    .from("call_attempts")
+    .update({ outcome, note, settled_at: new Date().toISOString() })
+    .eq("id", attemptId);
+  if (error) return { ok: false, message: error.message };
+
+  if (outcome === "not_interested") {
+    // A person said no. That is an answer about the company, not about this
+    // call, so it belongs where every other part of the product looks before
+    // contacting anybody.
+    await supabase.from("do_not_contact").insert({
+      org_id: org,
+      company_id: companyId,
+      reason: note ?? "odmietli po telefóne",
+    });
+  }
+
+  if (outcome === "interested") {
+    // Only interest creates a lead. Making one for every dial would fill the
+    // book with companies nobody spoke to and break the one thing it is good
+    // at -- being a list of real prospects.
+    const { data: lead } = await supabase
+      .from("leads")
+      .insert({
+        org_id: org,
+        company_id: companyId,
+        status: "interested",
+        assigned_to: user.id,
+        priority_score: 0,
+        signals: {},
+      })
+      .select("id")
+      .maybeSingle();
+    if (lead) {
+      await supabase.from("lead_events").insert({
+        lead_id: lead.id,
+        org_id: org,
+        actor_user_id: user.id,
+        from_status: null,
+        to_status: "interested",
+        note: note ?? "prejavili záujem po telefóne",
+      });
+    }
+  }
+
+  revalidatePath("/volat");
+  revalidatePath("/moje");
+  return { ok: true, message: "Zapísané." };
+}
+
+/** The client landed. The one moment this whole queue exists to reach. */
+export async function markWon(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const leadId = String(formData.get("lead_id") ?? "");
+  const supabase = await supabaseServer();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { ok: false, message: "Neprihlásená." };
+
+  const { data: lead } = await supabase
+    .from("leads")
+    .select("id, org_id, status")
+    .eq("id", leadId)
+    .maybeSingle();
+  if (!lead) return { ok: false, message: "Lead sa nenašiel." };
+
+  const { error } = await supabase
+    .from("leads")
+    .update({ status: "won", updated_at: new Date().toISOString() })
+    .eq("id", leadId);
+  if (error) return { ok: false, message: error.message };
+
+  await supabase.from("lead_events").insert({
+    lead_id: leadId,
+    org_id: lead.org_id,
+    actor_user_id: user.id,
+    from_status: lead.status,
+    to_status: "won",
+    note: "získaný klient",
+  });
+
+  revalidatePath("/moje");
+  return { ok: true, message: "🎉 Klient!" };
+}

@@ -23,12 +23,17 @@ import {
   IconChevron,
   IconLibrary,
   IconLogout,
+  IconPhone,
   IconPulse,
   IconSearch,
   IconSettings,
 } from "@/components/icons";
 
 const NAV = [
+  // Volať first: it is the screen the team lives in, and the rail should read
+  // in the order the day actually goes -- ring somebody, then work what came
+  // of it, then the wider library behind both.
+  { href: "/volat", label: "Volať", Icon: IconPhone },
   { href: "/app", label: "Prieskum", Icon: IconSearch },
   { href: "/kniha", label: "Knižnica", Icon: IconLibrary },
   { href: "/stav", label: "Stav", Icon: IconPulse },

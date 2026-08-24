@@ -1,0 +1,67 @@
+import { redirect } from "next/navigation";
+
+import { AppShell } from "@/components/AppShell";
+import { CallQueue } from "@/components/call/CallQueue";
+import { signOut } from "@/app/actions";
+import { supabaseServer } from "@/lib/supabase/server";
+
+export const dynamic = "force-dynamic";
+
+export default async function CallPage() {
+  const supabase = await supabaseServer();
+  const [
+    {
+      data: { user },
+    },
+    { data: membership },
+  ] = await Promise.all([
+    supabase.auth.getUser(),
+    supabase
+      .from("organization_members")
+      .select("org_id, organizations(name)")
+      .limit(1)
+      .maybeSingle(),
+  ]);
+  if (!user) redirect("/login");
+  if (!membership) redirect("/onboarding");
+
+  const org = membership.organizations as unknown as { name: string | null } | null;
+
+  // Calls this person settled today: the only number on this screen, because
+  // a queue is easier to work when you can see it moving.
+  const since = new Date();
+  since.setHours(0, 0, 0, 0);
+  const [{ count: doneToday }, { data: wallet }] = await Promise.all([
+    supabase
+      .from("call_attempts")
+      .select("id", { count: "exact", head: true })
+      .eq("actor_user_id", user.id)
+      .gte("settled_at", since.toISOString()),
+    supabase
+      .from("internal_wallets")
+      .select("balance_credits")
+      .eq("org_id", membership.org_id)
+      .maybeSingle(),
+  ]);
+
+  return (
+    <AppShell
+      orgName={org?.name ?? "Vaša organizácia"}
+      balance={wallet?.balance_credits ?? 0}
+      userEmail={user.email ?? ""}
+      signOut={signOut}
+    >
+      <div className="mx-auto max-w-lg px-6 py-10">
+        <h1 className="text-center font-serif text-[30px] tracking-tight">
+          Volať
+        </h1>
+        <p className="mx-auto mt-2 max-w-xs text-center text-[13.5px] leading-relaxed text-muted">
+          Jedna firma naraz. Zavolaj a povedz, ako to dopadlo.
+        </p>
+        <div className="mt-8">
+          <CallQueue done={doneToday ?? 0} />
+        </div>
+      </div>
+    </AppShell>
+  );
+}
