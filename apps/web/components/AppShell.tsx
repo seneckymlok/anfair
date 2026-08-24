@@ -34,6 +34,7 @@ const NAV = [
   // in the order the day actually goes -- ring somebody, then work what came
   // of it, then the wider library behind both.
   { href: "/volat", label: "Volať", Icon: IconPhone },
+  { href: "/moje", label: "Moje", Icon: IconLibrary },
   { href: "/app", label: "Prieskum", Icon: IconSearch },
   { href: "/kniha", label: "Knižnica", Icon: IconLibrary },
   { href: "/stav", label: "Stav", Icon: IconPulse },
