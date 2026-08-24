@@ -9,20 +9,30 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { nextCall, type CallCard as Card } from "@/app/actions";
+import { nextCall, type CallCard as Card, type CallCategory } from "@/app/actions";
 import { CallCard } from "@/components/call/CallCard";
+import { CategoryFilter } from "@/components/call/CategoryFilter";
 
-export function CallQueue({ done }: { done: number }) {
+export function CallQueue({
+  done,
+  categories,
+}: {
+  done: number;
+  categories: CallCategory[];
+}) {
   const [card, setCard] = useState<Card | null>(null);
   const [loading, setLoading] = useState(true);
   const [today, setToday] = useState(done);
   const [failed, setFailed] = useState(false);
+  // The chosen trade survives every hand-out until it is changed: picking it
+  // again after each call would be the choosing this screen exists to remove.
+  const [division, setDivision] = useState<string | null>(null);
 
-  const pull = useCallback(async () => {
+  const pull = useCallback(async (pick: string | null) => {
     setLoading(true);
     setFailed(false);
     try {
-      setCard(await nextCall());
+      setCard(await nextCall(pick));
     } catch {
       setFailed(true);
     } finally {
@@ -31,19 +41,34 @@ export function CallQueue({ done }: { done: number }) {
   }, []);
 
   useEffect(() => {
-    void pull();
-  }, [pull]);
+    void pull(division);
+  }, [pull, division]);
+
+  const filter = (
+    <CategoryFilter
+      categories={categories}
+      active={division}
+      onPick={setDivision}
+      disabled={loading}
+    />
+  );
 
   if (loading) {
-    return <p className="py-20 text-center text-[14px] text-faint">…</p>;
+    return (
+      <>
+        {filter}
+        <p className="py-20 text-center text-[14px] text-faint">…</p>
+      </>
+    );
   }
 
   if (failed) {
     return (
       <div className="py-20 text-center">
+        {filter}
         <p className="text-[14px] text-danger">Nepodarilo sa načítať firmu.</p>
         <button
-          onClick={() => void pull()}
+          onClick={() => void pull(division)}
           className="t mt-3 rounded-full border border-edge px-4 py-2 text-[13px] hover:border-edge-2"
         >
           Skúsiť znova
@@ -54,17 +79,25 @@ export function CallQueue({ done }: { done: number }) {
 
   if (!card) {
     return (
-      <div className="py-20 text-center">
-        <p className="font-serif text-[22px]">Zatiaľ nikto ďalší.</p>
-        <p className="mx-auto mt-2 max-w-xs text-[13.5px] leading-relaxed text-faint">
-          Anfair dohľadáva ďalšie čísla na pozadí — skús to o chvíľu.
-        </p>
-      </div>
+      <>
+        {filter}
+        <div className="py-16 text-center">
+          <p className="font-serif text-[22px]">
+            {division ? "V tejto kategórii nikto ďalší." : "Zatiaľ nikto ďalší."}
+          </p>
+          <p className="mx-auto mt-2 max-w-xs text-[13.5px] leading-relaxed text-faint">
+            {division
+              ? "Skús inú kategóriu alebo prepni na Všetky."
+              : "Anfair dohľadáva ďalšie čísla na pozadí — skús to o chvíľu."}
+          </p>
+        </div>
+      </>
     );
   }
 
   return (
     <>
+      {filter}
       <p className="mb-5 text-center text-[12.5px] text-faint">
         dnes vybavené: <span className="text-ink">{today}</span>
       </p>
@@ -72,7 +105,7 @@ export function CallQueue({ done }: { done: number }) {
         card={card}
         onDone={() => {
           setToday((n) => n + 1);
-          void pull();
+          void pull(division);
         }}
       />
     </>

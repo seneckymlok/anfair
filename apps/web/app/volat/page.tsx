@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 
 import { AppShell } from "@/components/AppShell";
 import { CallQueue } from "@/components/call/CallQueue";
-import { signOut } from "@/app/actions";
+import { callCategories, signOut } from "@/app/actions";
 import { supabaseServer } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -31,7 +31,7 @@ export default async function CallPage() {
   // a queue is easier to work when you can see it moving.
   const since = new Date();
   since.setHours(0, 0, 0, 0);
-  const [{ count: doneToday }, { data: wallet }] = await Promise.all([
+  const [{ count: doneToday }, { data: wallet }, categories] = await Promise.all([
     supabase
       .from("call_attempts")
       .select("id", { count: "exact", head: true })
@@ -42,6 +42,9 @@ export default async function CallPage() {
       .select("balance_credits")
       .eq("org_id", membership.org_id)
       .maybeSingle(),
+    // Alongside the rest: the chips are part of the first paint, and fetching
+    // them after would make the filter appear a beat late on every load.
+    callCategories(),
   ]);
 
   return (
@@ -59,7 +62,7 @@ export default async function CallPage() {
           Jedna firma naraz. Zavolaj a povedz, ako to dopadlo.
         </p>
         <div className="mt-8">
-          <CallQueue done={doneToday ?? 0} />
+          <CallQueue done={doneToday ?? 0} categories={categories} />
         </div>
       </div>
     </AppShell>

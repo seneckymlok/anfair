@@ -824,8 +824,11 @@ export type CallCard = {
   tech_weak: boolean | null;
   footer_year: string | null;
   https: boolean | null;
+  nace_code: string | null;
   attempt_id: string;
 };
+
+export type CallCategory = { division: string; n: number };
 
 async function currentOrg(supabase: Awaited<ReturnType<typeof supabaseServer>>) {
   const { data } = await supabase
@@ -843,14 +846,34 @@ async function currentOrg(supabase: Awaited<ReturnType<typeof supabaseServer>>) 
  * and a shared pool where both ring the same business on the same morning is
  * the specific embarrassment this design exists to avoid. See migration 0042.
  */
-export async function nextCall(): Promise<CallCard | null> {
+export async function nextCall(division?: string | null): Promise<CallCard | null> {
   const supabase = await supabaseServer();
   const org = await currentOrg(supabase);
   if (!org) return null;
-  const { data, error } = await supabase.rpc("next_call", { p_org: org });
+  const { data, error } = await supabase.rpc("next_call", {
+    p_org: org,
+    p_division: division || null,
+  });
   if (error) throw new Error(error.message);
   const row = (data as CallCard[] | null)?.[0];
   return row ?? null;
+}
+
+/** Divisions worth offering as a filter.
+ *
+ * Counted over the callable pool rather than the whole one, so a chip never
+ * advertises a number that vanishes when pressed, and never offers a trade
+ * with nobody left to ring. Divisions this app has no readable name for are
+ * dropped by the caller: an option reading "NACE 25" asks somebody to know the
+ * classification, which is the opposite of making the screen simple.
+ */
+export async function callCategories(): Promise<CallCategory[]> {
+  const supabase = await supabaseServer();
+  const org = await currentOrg(supabase);
+  if (!org) return [];
+  const { data, error } = await supabase.rpc("call_categories", { p_org: org });
+  if (error) throw new Error(error.message);
+  return (data as CallCategory[] | null) ?? [];
 }
 
 /** What came of a call.
