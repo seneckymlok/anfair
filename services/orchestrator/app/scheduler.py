@@ -48,12 +48,26 @@ TICK_SECONDS = 60
 # which walks the whole 2024-onward band in about a month.
 POOL_GROWTH_UNITS = 3000
 # The backfill lane's slice per tick. 0035 removed the unit-id floor that was
-# discarding ~250k pre-2010 companies, leaving a 0 -> 2 607 441 backlog to
-# walk. Whole in one sitting is 4-8h of continuous traffic against somebody's
-# public service; this is the same twelve concurrent fetches spread over
-# several nights instead. The lane no-ops once its cursor passes the ceiling,
-# so the job costs one cheap query a tick forever after.
-POOL_BACKFILL_UNITS = 8000
+# discarding ~250k pre-2010 companies, leaving a 0 -> 2 607 441 backlog.
+#
+# 8 000 was chosen to spread the sweep over several nights, on an estimate of
+# 4-8h for the whole thing. Measured against the live register it is 69 ids/s
+# sustained, so 8 000 a tick is about two minutes of work an hour and the
+# backlog needs eleven days. That is too slow to be useful and it is not
+# buying the register much: the total number of requests is the same either
+# way, only spread thinner.
+#
+# 150 000 is about 36 minutes at the measured rate. The ceiling is what the
+# rest of the tick can spare rather than what the register can take: jobs run
+# sequentially in one loop, so a slice long enough to fill the hour would
+# starve contact_prefetch and vitality_check, which are the passes that make
+# the queue usable. This leaves them roughly twenty minutes an hour, which is
+# far more than the few they need.
+#
+# Overlap is not a risk. Every run holds an advisory lock on its key, so a
+# slice that overruns simply makes the next tick skip, and the cursor is
+# committed page by page so nothing is re-walked.
+POOL_BACKFILL_UNITS = 150000
 # How far back the award feed re-reads on every pull.
 #
 # Seven days was too narrow, and the gap it left was silent. Production went
