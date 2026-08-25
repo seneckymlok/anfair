@@ -1,8 +1,6 @@
-import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
-import { signOut } from "@/app/actions";
-import { AppShell } from "@/components/AppShell";
-import { Library, type LibraryLead } from "@/components/library/Library";
+import { requireOrg } from "@/lib/org";
+import { type LibraryLead } from "@/components/library/Library";
 import { LibraryTabs } from "@/components/library/LibraryTabs";
 import type { WatchCard } from "@/components/WatchPanel";
 
@@ -20,39 +18,20 @@ export const dynamic = "force-dynamic";
  */
 export default async function LibraryPage() {
   const supabase = await supabaseServer();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-
-  const { data: membership } = await supabase
-    .from("organization_members")
-    .select("org_id, role, organizations(name)")
-    .eq("user_id", user.id)
-    .limit(1)
-    .maybeSingle();
-  if (!membership) redirect("/onboarding");
-
-  const orgName =
-    (membership.organizations as unknown as { name: string } | null)?.name ?? "";
-  // Four stages, not six sequential awaits. Everything that only needs org_id
-  // — the wallet, the leads, the folders and their membership — has no reason
-  // to queue behind the others, and at ~35ms per round trip to eu-west-1 that
-  // ordering was pure latency. Contacts still follow the leads because they are
-  // keyed on company, and PostgREST has no subquery to get those ids without
-  // the first result.
+  const { user, orgId } = await requireOrg(supabase);
+  // Four queries at once, not four sequential awaits. Everything that only
+  // needs org_id — the leads, the folders and their membership, the watches —
+  // has no reason to queue behind the others, and at ~35ms per round trip to
+  // eu-west-1 that ordering was pure latency. Contacts still follow the leads
+  // because they are keyed on company, and PostgREST has no subquery to get
+  // those ids without the first result. The wallet and the org's own name are
+  // gone from here entirely: the rail that shows them is a layout now.
   const [
-    { data: wallet },
     { data: leadRows },
     { data: folderRows },
     { data: itemRows },
     { data: watchRows },
   ] = await Promise.all([
-    supabase
-      .from("internal_wallets")
-      .select("balance_credits")
-      .eq("org_id", membership.org_id)
-      .maybeSingle(),
     supabase
       .from("leads")
       .select(
@@ -61,18 +40,18 @@ export default async function LibraryPage() {
          lenses(priority_threshold, signal_weights),
          drafts(id)`,
       )
-      .eq("org_id", membership.org_id)
+      .eq("org_id", orgId)
       .order("updated_at", { ascending: false })
       .limit(2000),
     supabase
       .from("lead_folders")
       .select("id, name")
-      .eq("org_id", membership.org_id)
+      .eq("org_id", orgId)
       .order("position"),
     supabase
       .from("lead_folder_items")
       .select("folder_id, lead_id, lead_folders!inner(org_id)")
-      .eq("lead_folders.org_id", membership.org_id),
+      .eq("lead_folders.org_id", orgId),
     // Stráže moved here from Prieskum: a recurring watch is set up once and
     // checked on rarely, closer kin to what this page manages than to what
     // starting a single search does. The lens name comes back nested rather
@@ -83,7 +62,7 @@ export default async function LibraryPage() {
       .select(
         "id, prompt, status, max_leads_per_day, leads_created, last_run_at, created_at, lenses(name)",
       )
-      .eq("org_id", membership.org_id)
+      .eq("org_id", orgId)
       .order("created_at", { ascending: false }),
   ]);
 
@@ -112,8 +91,12 @@ export default async function LibraryPage() {
 
   const leads: LibraryLead[] = (leadRows ?? []).map((row) => {
     const company = row.companies as unknown as {
-      id: string; name: string; ico: string; country: string;
-      website_url: string | null; website_verification: string | null;
+      id: string;
+      name: string;
+      ico: string;
+      country: string;
+      website_url: string | null;
+      website_verification: string | null;
     } | null;
     return {
       id: row.id,
@@ -157,25 +140,16 @@ export default async function LibraryPage() {
     leads_created: w.leads_created as number,
     last_run_at: w.last_run_at as string | null,
     created_at: w.created_at as string,
-    lens_name:
-      (w.lenses as unknown as { name: string } | null)?.name ?? null,
+    lens_name: (w.lenses as unknown as { name: string } | null)?.name ?? null,
   }));
 
   return (
-    <AppShell
-      orgName={orgName}
-      balance={wallet?.balance_credits ?? 0}
-      userEmail={user.email ?? ""}
-      isOwner={membership.role === "owner"}
-      signOut={signOut}
-    >
-      <LibraryTabs
-        leads={leads}
-        folders={folders}
-        folderMembership={folderMembership}
-        currentUserId={user.id}
-        watches={watches}
-      />
-    </AppShell>
+    <LibraryTabs
+      leads={leads}
+      folders={folders}
+      folderMembership={folderMembership}
+      currentUserId={user.id}
+      watches={watches}
+    />
   );
 }

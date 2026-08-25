@@ -6,9 +6,15 @@
  * component and the whole page with it, which is what made clicking a company
  * in the book feel like loading a page (see bef99587). Here it would be worse:
  * this screen is used forty times an hour.
+ *
+ * The *first* card is the exception, and it comes from the page. Fetching it
+ * on mount put four serial waits between clicking Volať and seeing a phone
+ * number -- render, ship, hydrate, then ask -- and the asking re-authenticated
+ * and re-read the membership before it reached the query. Every card after it
+ * is still pulled from here, because by then the screen is already up.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { nextCall, type CallCard as Card, type CallCategory } from "@/app/actions";
 import { CallCard } from "@/components/call/CallCard";
 import { CategoryFilter } from "@/components/call/CategoryFilter";
@@ -16,12 +22,17 @@ import { CategoryFilter } from "@/components/call/CategoryFilter";
 export function CallQueue({
   done,
   categories,
+  firstCard,
 }: {
   done: number;
   categories: CallCategory[];
+  /** The company the page already reserved, so the queue opens with one in
+   * hand. Null means the pool had nothing to give, which is a real answer and
+   * not a loading state. */
+  firstCard: Card | null;
 }) {
-  const [card, setCard] = useState<Card | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [card, setCard] = useState<Card | null>(firstCard);
+  const [loading, setLoading] = useState(false);
   const [today, setToday] = useState(done);
   const [failed, setFailed] = useState(false);
   // The chosen trade survives every hand-out until it is changed: picking it
@@ -40,7 +51,15 @@ export function CallQueue({
     }
   }, []);
 
+  // The page supplied the card for the default (unfiltered) queue, so the
+  // first pass has nothing to do. Anything after that -- a chosen trade, a
+  // settled call -- pulls as before.
+  const served = useRef(false);
   useEffect(() => {
+    if (!served.current) {
+      served.current = true;
+      if (division === null) return;
+    }
     void pull(division);
   }, [pull, division]);
 

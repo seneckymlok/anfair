@@ -97,6 +97,20 @@ body {
   .rise { animation: none; }
 }
 
+/* The one mark a navigation gets to make while the server is still querying.
+   Deliberately a single breathing dot rather than a skeleton of the page to
+   come: every page under (app) has a different shape, and a skeleton that
+   guesses wrong reads as a layout shift when the real thing arrives. */
+@keyframes pulse-dot {
+  0%, 100% { opacity: 0.25; transform: scale(1); }
+  50%      { opacity: 0.9;  transform: scale(1.6); }
+}
+.pulse-dot { animation: pulse-dot 1100ms ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot { animation: none; opacity: 0.5; }
+}
+
 /* ── landing: reveal-on-scroll ──────────────────────────────────
    Elements start dropped and dim; the IntersectionObserver in
    Reveal.tsx adds .in-view to lift them. Stagger via inline delay. */

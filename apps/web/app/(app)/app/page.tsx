@@ -1,7 +1,6 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
-import { signOut } from "@/app/actions";
+import { requireOrg } from "@/lib/org";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { SearchToggle } from "@/components/SearchToggle";
 import { type Lead } from "@/components/LeadRow";
@@ -13,7 +12,6 @@ import {
   type ResearchingLead,
 } from "@/components/ResearchPanel";
 import { Logo } from "@/components/Logo";
-import { AppShell } from "@/components/AppShell";
 import { isThin, pendingJobs } from "@/lib/findings";
 
 export const dynamic = "force-dynamic";
@@ -29,37 +27,10 @@ const LEAD_SELECT = `id, status, priority_score, priority_flag, signals, lens_id
 
 export default async function Home() {
   const supabase = await supabaseServer();
-  // Both at once. The membership query does not need the getUser() result --
-  // it authenticates from the same cookie -- so awaiting them in sequence
-  // spent a whole round trip waiting for nothing. The database is in Ireland
-  // and the functions run there too (see vercel.json), but a round trip is
-  // still a round trip and this page had six of them stacked.
-  //
-  // Order of the redirects is unchanged: an unauthenticated caller reads no
-  // membership under RLS anyway, and is sent to /login before that matters.
-  const [
-    {
-      data: { user },
-    },
-    { data: membership },
-  ] = await Promise.all([
-    supabase.auth.getUser(),
-    // The organisation's own columns come back with the membership row that
-    // already joins to it.
-    supabase
-      .from("organization_members")
-      .select("org_id, role, organizations(name, sender_name)")
-      .limit(1)
-      .maybeSingle(),
-  ]);
-  if (!user) redirect("/login");
-  if (!membership) redirect("/onboarding");
-
-  const org = membership.organizations as unknown as {
-    name: string | null;
-    sender_name: string | null;
-  } | null;
-  const orgName = org?.name ?? "Vaša organizácia";
+  const { orgId, org } = await requireOrg<{ sender_name: string | null }>(
+    supabase,
+    "sender_name",
+  );
   // No configured sender means every letter ends unsigned; worth one quiet
   // prompt rather than letting it be discovered at send time.
   const senderMissing = !org?.sender_name;
@@ -67,7 +38,6 @@ export default async function Home() {
   const recentIso = new Date(Date.now() - 15 * 60_000).toISOString();
   const AWARD_WINDOW_DAYS = 180;
   const [
-    { data: wallet },
     { data: rankedLeads },
     { data: lenses },
     { data: hunts },
@@ -77,22 +47,19 @@ export default async function Home() {
     { data: book },
   ] = await Promise.all([
     supabase
-      .from("internal_wallets")
-      .select("balance_credits")
-      .eq("org_id", membership.org_id)
-      .maybeSingle(),
-    supabase
       .from("leads")
       .select(LEAD_SELECT)
-      .eq("org_id", membership.org_id)
+      .eq("org_id", orgId)
       .order("priority_score", { ascending: false })
       .order("created_at", { ascending: false })
       .limit(50),
-    supabase.from("lenses").select("id, name, signal_weights, priority_threshold"),
+    supabase
+      .from("lenses")
+      .select("id, name, signal_weights, priority_threshold"),
     supabase
       .from("hunts")
       .select("id, requested_count, status, tried_count, updated_at")
-      .eq("org_id", membership.org_id)
+      .eq("org_id", orgId)
       .or(`status.eq.active,updated_at.gte.${recentIso}`)
       .order("created_at", { ascending: false })
       .limit(5),
@@ -101,31 +68,27 @@ export default async function Home() {
       .select(
         "id, prompt, status, max_leads_per_day, leads_created, last_run_at, created_at, lens_id",
       )
-      .eq("org_id", membership.org_id)
+      .eq("org_id", orgId)
       .order("created_at", { ascending: false }),
     // Which leads are still moving. Asked of the job tables rather than of the
     // leads themselves: a lead's own row carries nothing that says "busy".
     supabase
       .from("scrape_jobs")
       .select("lead_id")
-      .eq("org_id", membership.org_id)
+      .eq("org_id", orgId)
       .in("status", ["queued", "running"])
       .limit(1000),
     supabase
       .from("draft_jobs")
       .select("lead_id")
-      .eq("org_id", membership.org_id)
+      .eq("org_id", orgId)
       .in("status", ["queued", "running"])
       .limit(1000),
     // The status tally for the overview. Depends on nothing, so it belongs
     // here rather than queued behind the rest — and only status is read, which
     // is why the signals jsonb is not selected for a thousand rows on a page
     // that re-runs every few seconds while research is live.
-    supabase
-      .from("leads")
-      .select("status")
-      .eq("org_id", membership.org_id)
-      .limit(1000),
+    supabase.from("leads").select("status").eq("org_id", orgId).limit(1000),
   ]);
 
   // ── Rank hides the present ──
@@ -159,7 +122,7 @@ export default async function Home() {
       ? supabase
           .from("leads")
           .select(LEAD_SELECT)
-          .eq("org_id", membership.org_id)
+          .eq("org_id", orgId)
           .in("hunt_id", shownHuntIds)
           .order("created_at", { ascending: false })
           .limit(100)
@@ -175,7 +138,6 @@ export default async function Home() {
     }
   }
 
-  const balance = wallet?.balance_credits ?? 0;
   // Awards are keyed on (country, ico) rather than lead_id, so they cannot be
   // nested in the leads query. One extra round trip for the whole page.
   const icos = [
@@ -185,9 +147,7 @@ export default async function Home() {
         .filter((ico): ico is string => Boolean(ico)),
     ),
   ];
-  const sinceAward = new Date(
-    Date.now() - AWARD_WINDOW_DAYS * 86_400_000,
-  )
+  const sinceAward = new Date(Date.now() - AWARD_WINDOW_DAYS * 86_400_000)
     .toISOString()
     .slice(0, 10);
   // Contacts hang off the company; awards hang off its ICO. Neither needs the
@@ -277,7 +237,9 @@ export default async function Home() {
         ? (contactsByCompany.get(raw.companies.id) ?? [])
         : [],
       // A lead the user never asked for needs to say where it came from.
-      from_watch: raw.watch_id ? (watchPromptById.get(raw.watch_id) ?? "stráž") : null,
+      from_watch: raw.watch_id
+        ? (watchPromptById.get(raw.watch_id) ?? "stráž")
+        : null,
     };
     const jobs = lead.scrape_jobs ?? [];
     if (pendingJobs(jobs) > 0) {
@@ -374,19 +336,12 @@ export default async function Home() {
   const heroOnly = !panelLive && freshLeads.length === 0;
 
   return (
-    <AppShell
-      orgName={orgName}
-      balance={balance}
-      userEmail={user.email ?? ""}
-      isOwner={membership.role === "owner"}
-      signOut={signOut}
-    >
-      <div className="scroll-y h-full">
-        <div
-          className={`mx-auto flex w-full max-w-4xl flex-col px-6 ${
-            heroOnly ? "min-h-full pb-[10vh] pt-10" : "pb-16 pt-14"
-          }`}
-        >
+    <div className="scroll-y h-full">
+      <div
+        className={`mx-auto flex w-full max-w-4xl flex-col px-6 ${
+          heroOnly ? "min-h-full pb-[10vh] pt-10" : "pb-16 pt-14"
+        }`}
+      >
         {/* ── otázka ── */}
         {/* Centred with auto margins rather than justify-center: this column
             is inside a scroll container, and a centred flex child that grows
@@ -413,7 +368,10 @@ export default async function Home() {
         {senderMissing && (
           <p className="mx-auto mt-6 max-w-2xl text-center text-[13px] text-muted">
             Listy zatiaľ nemajú podpis.{" "}
-            <Link href="/nastavenia" className="t text-lime-strong hover:text-lime">
+            <Link
+              href="/nastavenia"
+              className="t text-lime-strong hover:text-lime"
+            >
               Doplniť v nastaveniach →
             </Link>
           </p>
@@ -440,9 +398,7 @@ export default async function Home() {
           funnel={freshHunt}
           bookTotal={(book ?? []).length}
         />
-
-        </div>
       </div>
-    </AppShell>
+    </div>
   );
 }

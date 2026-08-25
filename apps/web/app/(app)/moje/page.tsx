@@ -1,8 +1,6 @@
-import { redirect } from "next/navigation";
-
-import { AppShell } from "@/components/AppShell";
 import { MyLeads, type MyLead } from "@/components/call/MyLeads";
-import { scoreboard, signOut } from "@/app/actions";
+import { fetchScoreboard } from "@/lib/calls";
+import { requireOrg } from "@/lib/org";
 import { Leaderboard } from "@/components/call/Leaderboard";
 import { StatLink } from "@/components/StatLink";
 import { ScoreStrip } from "@/components/call/ScoreStrip";
@@ -12,33 +10,16 @@ export const dynamic = "force-dynamic";
 
 export default async function MyPage() {
   const supabase = await supabaseServer();
-  const [
-    {
-      data: { user },
-    },
-    { data: membership },
-  ] = await Promise.all([
-    supabase.auth.getUser(),
-    supabase
-      .from("organization_members")
-      .select("org_id, role, organizations(name, weekly_client_target)")
-      .limit(1)
-      .maybeSingle(),
-  ]);
-  if (!user) redirect("/login");
-  if (!membership) redirect("/onboarding");
-
-  const org = membership.organizations as unknown as {
-    name: string | null;
+  const { user, orgId, org } = await requireOrg<{
     weekly_client_target: number | null;
-  } | null;
+  }>(supabase, "weekly_client_target");
 
   // Same shape Knižnica fetches for its own leads, plus municipality (which
   // the calling card wants and the library's own list does not). Fetching it
   // is what lets a lead opened from Moje use the exact same detail panel as
   // one opened from Knižnica -- richer notes here cost this query, not a
   // second note-taking component.
-  const [{ data: leadRows }, { data: wallet }, scores] = await Promise.all([
+  const [{ data: leadRows }, scores] = await Promise.all([
     supabase
       .from("leads")
       .select(
@@ -50,12 +31,7 @@ export default async function MyPage() {
       .eq("assigned_to", user.id)
       .order("updated_at", { ascending: false })
       .limit(200),
-    supabase
-      .from("internal_wallets")
-      .select("balance_credits")
-      .eq("org_id", membership.org_id)
-      .maybeSingle(),
-    scoreboard(),
+    fetchScoreboard(supabase, orgId),
   ]);
 
   // Phones for the companies on the page, in one query rather than one per
@@ -84,7 +60,13 @@ export default async function MyPage() {
   // -- MyLeads already states it inline, and ScoreStrip states it again as
   // clients_total, so a third copy would be noise rather than a number.
   const REPLIED = new Set(["replied", "interested", "won"]);
-  const TOUCHED = new Set(["contacted", "replied", "interested", "won", "lost"]);
+  const TOUCHED = new Set([
+    "contacted",
+    "replied",
+    "interested",
+    "won",
+    "lost",
+  ]);
   const statusCounts: Record<string, number> = {};
   for (const row of leadRows ?? []) {
     const st = row.status as string;
@@ -135,19 +117,11 @@ export default async function MyPage() {
   });
 
   return (
-    <AppShell
-      orgName={org?.name ?? "Vaša organizácia"}
-      balance={wallet?.balance_credits ?? 0}
-      userEmail={user.email ?? ""}
-      isOwner={membership.role === "owner"}
-      signOut={signOut}
-    >
-      {/* AppShell's <main> is overflow-hidden so master-detail pages can
-          scroll their panes independently; an ordinary flowing page has to
-          bring its own scroll container or it is simply clipped at the fold.
-          Same wrapper /app and /stav use. */}
-      <div className="scroll-y h-full">
-        <div className="mx-auto max-w-lg px-6 py-10">
+    /* The layout's <main> is overflow-hidden so master-detail pages can scroll
+       their panes independently; an ordinary flowing page has to bring its own
+       scroll container or it is simply clipped at the fold. */
+    <div className="scroll-y h-full">
+      <div className="mx-auto max-w-lg px-6 py-10">
         <h1 className="text-center font-serif text-[30px] tracking-tight">
           Moje
         </h1>
@@ -159,7 +133,7 @@ export default async function MyPage() {
           <ScoreStrip
             me={scores.find((s) => s.user_id === user.id) ?? null}
             target={org?.weekly_client_target ?? 3}
-            orgId={membership.org_id}
+            orgId={orgId}
           />
 
           {leads.length > 0 && (
@@ -172,7 +146,11 @@ export default async function MyPage() {
               aria-label="Prehľad"
               className="mb-8 grid grid-cols-3 gap-2"
             >
-              <StatLink href="/kniha" value={leads.length} label="mojich leadov" />
+              <StatLink
+                href="/kniha"
+                value={leads.length}
+                label="mojich leadov"
+              />
               <StatLink
                 href="/kniha?stav=contacted"
                 value={touched}
@@ -190,8 +168,7 @@ export default async function MyPage() {
           <MyLeads leads={leads} currentUserId={user.id} />
           <Leaderboard scores={scores} meId={user.id} />
         </div>
-        </div>
       </div>
-    </AppShell>
+    </div>
   );
 }

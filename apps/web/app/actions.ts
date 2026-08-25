@@ -4,12 +4,33 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { orchestratorFetch } from "@/lib/orchestrator";
 import { supabaseServer } from "@/lib/supabase/server";
+import {
+  fetchCallCategories,
+  fetchNextCall,
+  fetchScoreboard,
+  type CallCard,
+  type CallCategory,
+  type Score,
+} from "@/lib/calls";
 
 export type ActionState = {
   ok: boolean;
   message: string;
   detail?: unknown;
 };
+
+/** Redraw the rail as well as the page.
+ *
+ * The credit balance moved into (app)/layout.tsx, and Next keeps a shared
+ * layout mounted across navigations under it -- which is exactly what makes
+ * moving between pages fast, and exactly what would leave the pill showing a
+ * balance from before the hunt that just spent it. Anything that can move the
+ * wallet says so here. Every route under the layout is force-dynamic, so
+ * revalidating the whole tree costs nothing that was being cached anyway.
+ */
+function revalidateShell() {
+  revalidatePath("/", "layout");
+}
 
 function slugify(name: string): string {
   return name
@@ -125,6 +146,7 @@ export async function runHunt(
     return { ok: false, message: `Chyba enginu (${status}).`, detail: body };
 
   revalidatePath("/app");
+  revalidateShell();
   const n = body.leads_created as number;
   const asked = (body.requested_count as number | null) ?? n;
   const pool = body.pool_matches as number | null;
@@ -166,6 +188,7 @@ export async function draftLead(
     return { ok: false, message: `Návrh listu zlyhal (${status}).`, detail: body };
 
   revalidatePath("/app");
+  revalidateShell();
   return { ok: true, message: "List sa píše.", detail: body };
 }
 
@@ -815,44 +838,18 @@ export async function claimLead(
 
 // ── the calling queue ───────────────────────────────────────────────────────
 
-export type CallCard = {
-  company_id: string;
-  name: string;
-  municipality: string | null;
-  website_url: string | null;
-  phone: string | null;
-  tech_weak: boolean | null;
-  footer_year: string | null;
-  https: boolean | null;
-  nace_code: string | null;
-  attempt_id: string;
-};
+/** Re-exported so the components that already import these from here keep
+ * working; the shapes and the queries themselves live in lib/calls.ts. */
+export type { CallCard, CallCategory, Score } from "@/lib/calls";
 
-export type CallCategory = { division: string; n: number };
-
-export type Score = {
-  user_id: string;
-  username: string;
-  clients_week: number;
-  clients_total: number;
-  calls_week: number;
-  interested_week: number;
-  streak: number;
-};
-
-/** Per-person counts for the whole team.
- *
- * Aggregates only. 0040 hides members' leads from each other and this must not
- * become the hole in it, so every field here is a count or a name -- seeing
- * that somebody won three this week says nothing about which companies.
- */
+/** The browser-callable wrappers. Each resolves the organisation from the
+ * session rather than taking one, because everything in this file is an
+ * endpoint and every argument to it is whatever the caller chose to send. */
 export async function scoreboard(): Promise<Score[]> {
   const supabase = await supabaseServer();
   const org = await currentOrg(supabase);
   if (!org) return [];
-  const { data, error } = await supabase.rpc("scoreboard", { p_org: org });
-  if (error) throw new Error(error.message);
-  return (data as Score[] | null) ?? [];
+  return fetchScoreboard(supabase, org);
 }
 
 export type CompanyHit = {
@@ -920,6 +917,8 @@ export async function suggestCallBullets(
     return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
   if (status === 404) return { ok: false, message: "Firma sa nenašla." };
   if (status !== 200) return { ok: false, message: `Chyba enginu (${status}).` };
+  // Charged, so the rail's pill is now behind by three credits.
+  revalidateShell();
   return {
     ok: true,
     bullets: (body.bullets as string[]) ?? [],
@@ -959,13 +958,7 @@ export async function nextCall(division?: string | null): Promise<CallCard | nul
   const supabase = await supabaseServer();
   const org = await currentOrg(supabase);
   if (!org) return null;
-  const { data, error } = await supabase.rpc("next_call", {
-    p_org: org,
-    p_division: division || null,
-  });
-  if (error) throw new Error(error.message);
-  const row = (data as CallCard[] | null)?.[0];
-  return row ?? null;
+  return fetchNextCall(supabase, org, division);
 }
 
 /** Divisions worth offering as a filter.
@@ -980,9 +973,7 @@ export async function callCategories(): Promise<CallCategory[]> {
   const supabase = await supabaseServer();
   const org = await currentOrg(supabase);
   if (!org) return [];
-  const { data, error } = await supabase.rpc("call_categories", { p_org: org });
-  if (error) throw new Error(error.message);
-  return (data as CallCategory[] | null) ?? [];
+  return fetchCallCategories(supabase, org);
 }
 
 /** What came of a call.
