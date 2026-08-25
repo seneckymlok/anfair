@@ -59,3 +59,44 @@ export const QUEUE_CARD = {
     en: ["No answer", "Not interested", "Interested"],
   },
 };
+
+/* The landing's evidence, and Anfair found it rather than a copywriter.
+
+   Sourced by asking the production database for a company with a genuinely
+   weak site and a long trading history -- not by picking a target. The
+   performance figures were then measured fresh via PageSpeed Insights
+   (mobile) on 2026-08-24; the footer year is what prequalify read off the
+   live page.
+
+   Masked, deliberately. It is a real Slovak medical company with nineteen
+   filed years of accounts, and the point is the method, not the humiliation
+   of a business that has never been told. Naming it would make Anfair's own
+   landing page the cold-open its product exists to replace. */
+export const EVIDENCE = {
+  sector: { sk: "slovenská firma v zdravotníctve", en: "a Slovak medical company" },
+  years: 19,
+  speedIndexS: 11.6,
+  lcpS: 5.1,
+  perfScore: 66,
+  footerYear: 2005,
+  measuredOn: "2026-08-24",
+};
+
+/* The descent, and every step is a real count from the live database rather
+   than a rounded marketing figure: the register walk's own ceiling, what
+   survived the keep rule, how many of those have a verified website, and the
+   one company the queue hands over. */
+export const DESCENT = {
+  sk: [
+    { n: "2 607 441", label: "záznamov v obchodnom registri" },
+    { n: "375 000", label: "živých firiem, ktoré z toho zostali" },
+    { n: "18 263", label: "s webom, ktorý sme naozaj videli" },
+    { n: "1", label: "ktorú máte dnes zavolať" },
+  ],
+  en: [
+    { n: "2,607,441", label: "records in the business register" },
+    { n: "375,000", label: "live companies left after the sweep" },
+    { n: "18,263", label: "with a website we have actually seen" },
+    { n: "1", label: "to call today" },
+  ],
+};
