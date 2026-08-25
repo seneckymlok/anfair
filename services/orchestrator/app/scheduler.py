@@ -146,6 +146,17 @@ async def _financial_growth_check() -> dict:
     return await revenue.check_revenue()
 
 
+async def _call_score_refresh() -> dict:
+    """Recompute the queue's ranking.
+
+    Hourly rather than at hand-out time: somebody works this queue forty times
+    an hour and waits for each card, while the inputs change a few times a day
+    when a contact is discovered or a site is graded."""
+    pool = await get_pool()
+    changed = await pool.fetchval("select refresh_call_scores()")
+    return {"rescored": changed}
+
+
 async def _watch_sweep() -> dict:
     return await watches.sweep()
 
@@ -167,6 +178,7 @@ JOBS = {
     "domain_verify": _domain_verify,
     "contact_prefetch": _contact_prefetch,
     "vitality_check": _vitality_check,
+    "call_score_refresh": _call_score_refresh,
     "financial_growth_check": _financial_growth_check,
     "watch_sweep": _watch_sweep,
     "website_prefetch": _website_prefetch,

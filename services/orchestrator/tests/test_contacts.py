@@ -26,12 +26,20 @@ from app.db import close_pool, get_pool  # noqa: E402
 
 
 async def _company(pool, ico, site="https://x.sk"):
+    """A fixture that sorts to the head of the prefetch queue at any pool size.
+
+    The queue orders weak sites first, then oldest in the pool, so age alone is
+    not enough: a real company already graded weak outranks an ungraded
+    fixture, and the pass then never reaches it. That is not hypothetical --
+    these tests passed until the local pool gained 3 000 graded sites.
+
+    tech_weak plus a date in 2000 puts it first in the first group."""
     await pool.execute("delete from companies where ico = $1", ico)
     return await pool.fetchval(
         """insert into companies
-             (country, ico, name, source, website_url, created_at)
+             (country, ico, name, source, website_url, site_signals, created_at)
            values ('SK', $1, $2, 'registeruz_ingest', $3,
-                   timestamptz '2000-01-01')
+                   '{"tech_weak": true}'::jsonb, timestamptz '2000-01-01')
            returning id""",
         ico, f"Firma {ico} s.r.o.", site,
     )
