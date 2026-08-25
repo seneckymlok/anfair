@@ -42,7 +42,9 @@ export async function middleware(request: NextRequest) {
   // path there is. Asking about one was a network round trip spent on a
   // question the page never reads -- and one more call against an auth
   // service this app already queries on every navigation.
-  if (path === "/") return NextResponse.next({ request });
+  // The landing and its English twin. Both are marketing pages that read no
+  // session at all, and they are the most-hit paths there are.
+  if (path === "/" || path === "/en") return NextResponse.next({ request });
 
   let response = NextResponse.next({ request });
 

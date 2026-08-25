@@ -38,3 +38,24 @@ export const OPENER = {
     },
   ],
 };
+
+/* The company as the calling queue would hand it over. Masked in the same way
+   and for the same reason as AUDIT above: the faults are real measurements from
+   that same Bratislava restaurant site, the identity is not.
+
+   The phone number is deliberately a documentation-safe one -- +421 900 000 000
+   is not assignable to a subscriber -- because a landing page that prints a
+   working Slovak number would send strangers to somebody's actual shop. */
+export const QUEUE_CARD = {
+  name: "Reštaurácia ·······",
+  town: "Bratislava",
+  phone: "+421 900 000 000",
+  reasons: {
+    sk: ["web sa na mobile načítava 10,7 s", "v pätičke majú rok 2015"],
+    en: ["takes 10.7s to load on mobile", "footer still says 2015"],
+  },
+  actions: {
+    sk: ["Nedvíhajú", "Nemajú záujem", "Majú záujem"],
+    en: ["No answer", "Not interested", "Interested"],
+  },
+};
