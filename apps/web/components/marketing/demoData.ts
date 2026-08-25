@@ -47,12 +47,14 @@ export const OPENER = {
    is not assignable to a subscriber -- because a landing page that prints a
    working Slovak number would send strangers to somebody's actual shop. */
 export const QUEUE_CARD = {
-  name: "Reštaurácia ·······",
+  name: "·············, a.s.",
   town: "Bratislava",
   phone: "+421 900 000 000",
+  // The same company the evidence section takes apart, so the page shows one
+  // record from two angles rather than two unrelated examples.
   reasons: {
-    sk: ["web sa na mobile načítava 10,7 s", "v pätičke majú rok 2015"],
-    en: ["takes 10.7s to load on mobile", "footer still says 2015"],
+    sk: ["na mobile vyzerá hotová po 11,6 s", "v pätičke má rok 2005"],
+    en: ["takes 11.6s to look finished on mobile", "footer says 2005"],
   },
   actions: {
     sk: ["Nedvíhajú", "Nemajú záujem", "Majú záujem"],
@@ -89,14 +91,14 @@ export const EVIDENCE = {
 export const DESCENT = {
   sk: [
     { n: "2 607 441", label: "záznamov v obchodnom registri" },
-    { n: "375 000", label: "živých firiem, ktoré z toho zostali" },
-    { n: "18 263", label: "s webom, ktorý sme naozaj videli" },
-    { n: "1", label: "ktorú máte dnes zavolať" },
+    { n: "375 000", label: "aktívnych firiem" },
+    { n: "18 263", label: "s overeným webom" },
+    { n: "1", label: "na dnešný telefonát" },
   ],
   en: [
     { n: "2,607,441", label: "records in the business register" },
-    { n: "375,000", label: "live companies left after the sweep" },
-    { n: "18,263", label: "with a website we have actually seen" },
-    { n: "1", label: "to call today" },
+    { n: "375,000", label: "active companies" },
+    { n: "18,263", label: "with a verified website" },
+    { n: "1", label: "company to call today" },
   ],
 };

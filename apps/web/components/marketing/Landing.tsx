@@ -88,7 +88,7 @@ export function Landing({ lang }: { lang: Lang }) {
                   {t.hero.body}
                 </p>
                 <div className="mt-6 max-w-md">
-                  <WaitlistForm />
+                  <WaitlistForm copy={t.form} />
                   <p className="mt-3 font-mono text-[11.5px] text-faint">
                     {t.hero.note}
                   </p>
@@ -240,7 +240,7 @@ export function Landing({ lang }: { lang: Lang }) {
             </Reveal>
             <Reveal delay={120}>
               <div className="mx-auto mt-10 max-w-md">
-                <WaitlistForm size="large" />
+                <WaitlistForm size="large" copy={t.form} />
               </div>
             </Reveal>
             <Reveal delay={220}>

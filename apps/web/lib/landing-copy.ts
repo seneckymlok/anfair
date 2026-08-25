@@ -1,18 +1,25 @@
 /** Every word on the landing page, both languages in one object.
  *
  * A dictionary, not an i18n library: one page, no pluralisation, no dates, and
- * the project takes no dependency without a reason. Side by side rather than in
- * two files because split copies drift -- a line gets rewritten in Slovak and
- * the English keeps saying last month's thing, and nobody proofs the language
- * they do not speak.
+ * the project takes no dependency without a reason. Side by side rather than
+ * in two files because split copies drift, and nobody proofs the language they
+ * do not speak.
  *
- * Slovak is the original. The buyer is a Slovak studio and the product speaks
- * Slovak to their prospects; English is the translation.
+ * Slovak is the original. English is the translation.
  *
- * On the voice: short sentences, no verbs borrowed from software marketing, and
- * every number on this page is one the database can be asked for. The page
- * argues by subtraction -- everyone sells a dashboard, this gives you a card --
- * so the writing subtracts too.
+ * ON THE VOICE, because the first two drafts failed on it.
+ *
+ * No em dashes. Slovak uses them rarely and they are a tell.
+ *
+ * No "not X, but Y". Every section of the previous draft was built on that
+ * inversion (others give you a tool, we give you someone to call / it isn't
+ * more features, it's fewer / no copywriter found this, Anfair did). One is a
+ * flourish; five is a template, and it reads as written by a machine because
+ * it is the shape a machine reaches for.
+ *
+ * Statements of fact, in the order somebody would say them out loud. A number
+ * needs no frame. "Nikto im to nepovedal" survives from the last draft because
+ * it is plain and true, not because it is clever.
  */
 
 export type Lang = "sk" | "en";
@@ -27,15 +34,24 @@ export const LANDING = {
       title: "2 607 441 záznamov.",
       titleAccent: "Jedna karta.",
       body:
-        "Anfair prečítal celý slovenský obchodný register. Vám z toho ukáže jednu firmu — meno, číslo a čo jej na webe chýba. Keď ju vybavíte, dá ďalšiu.",
+        "Prešli sme celý slovenský obchodný register a pozreli sa na weby firiem, ktoré v ňom sú. Dostanete jednu firmu naraz. Meno, telefónne číslo a to, čo má na webe zle.",
       note: "Zatiaľ púšťame prvé štúdiá. Nechajte e-mail.",
     },
 
+    form: {
+      placeholder: "vas@studio.sk",
+      submit: "Chcem prístup",
+      submitting: "Zapisujem…",
+      aria: "E-mailová adresa",
+      small:
+        "Začíname na Slovensku a v Česku. Žiadny spam, jeden e-mail, keď príde rad na vás.",
+    },
+
     contrast: {
-      kicker: "Prečo je to iné",
-      title: "Ostatní vám dajú nástroj. My vám dáme, komu zavolať.",
+      kicker: "Ako to funguje",
+      title: "Celá práca je jedna karta a tri tlačidlá.",
       old: {
-        label: "Takto to vyzerá dnes",
+        label: "Bežný postup",
         steps: [
           "kúpiť databázu",
           "vytriediť v tabuľke",
@@ -44,38 +60,37 @@ export const LANDING = {
           "sledovať v CRM",
         ],
       },
-      neu: { label: "Takto v Anfaire", steps: ["otvoriť", "zavolať"] },
+      neu: { label: "V Anfaire", steps: ["otvoriť", "zavolať"] },
       body:
-        "Nie je to o tom, že by sme mali viac funkcií. Máme ich menej. Celá práca je jedna karta a tri tlačidlá — naučiť sa to nedá, lebo tam nie je čo.",
+        "Nie je čo nastavovať a nie je sa čo učiť. Firma, ktorú máte na obrazovke, je rezervovaná pre vás, takže ju nikto iný z tímu medzitým nedostane. Keď ju vybavíte, príde ďalšia.",
     },
 
     evidence: {
-      kicker: "Dôkaz",
-      title: "Túto firmu nenašiel copywriter. Našiel ju Anfair.",
-      lead:
-        "Opýtali sme sa vlastnej databázy na firmu, ktorej web zaostáva. Toto vypadlo:",
+      kicker: "Príklad z databázy",
+      title: "Takto vyzerá jeden záznam.",
+      lead: "Spýtali sme sa databázy na firmu so zaostávajúcim webom. Vrátila toto:",
       lines: [
-        { k: "odvetvie", v: "slovenská firma v zdravotníctve" },
+        { k: "odvetvie", v: "zdravotníctvo" },
         { k: "účtovné závierky", v: "19 rokov po sebe" },
         { k: "kým stránka na mobile vyzerá hotová", v: "11,6 s" },
         { k: "rok v pätičke", v: "2005" },
       ],
       punch: "Nikto im to nepovedal.",
       body:
-        "Toto nie je vymyslená ukážka. Je to meranie z 24. augusta 2026, cez Lighthouse, na mobile. Firmu zakrývame — dokazujeme metódu, nepranierujeme niekoho, kto o tom nevie.",
+        "Merané 24. augusta 2026 nástrojom Lighthouse na mobilnom pripojení. Názov firmy neuvádzame, hoci ho v databáze máme.",
     },
 
     honest: {
-      title: "Keď to Anfair nenameria, nepovie to.",
+      title: "Čo Anfair nenameria, to nenapíše.",
       body:
-        "Žiadne odhady, žiadne „pravdepodobne“. Keď sa stránka nedá načítať, dostanete prázdno. Na telefóne tak nikdy nepoviete vetu, za ktorou si neviete stáť.",
+        "Ak sa stránka nedá načítať, pole ostane prázdne. Nedostanete odhad ani pravdepodobnosť. Na telefóne tak poviete len to, čo je overené.",
     },
 
     close: {
       kicker: "Skorý prístup",
       title: "Púšťame prvé štúdiá.",
       body:
-        "Zatiaľ to nie je verejné. Nechajte e-mail a ozveme sa, keď otvoríme ďalšie miesta.",
+        "Zatiaľ to nie je verejné. Nechajte e-mail a napíšeme, keď otvoríme ďalšie miesta.",
       closing: "Čestné meno pre nečestnú výhodu.",
     },
 
@@ -91,15 +106,24 @@ export const LANDING = {
       title: "2,607,441 records.",
       titleAccent: "One card.",
       body:
-        "Anfair has read the entire Slovak business register. What you get is one company — a name, a number, and what its website is missing. Deal with it and the next one arrives.",
-      note: "We're letting the first studios in. Leave an email.",
+        "We went through the entire Slovak business register and looked at the websites of the companies in it. You get one company at a time. A name, a phone number, and what is wrong with their site.",
+      note: "We are letting the first studios in. Leave an email.",
+    },
+
+    form: {
+      placeholder: "you@studio.com",
+      submit: "Request access",
+      submitting: "Adding you…",
+      aria: "Email address",
+      small:
+        "Starting with Slovakia and Czechia. No spam, one email when it is your turn.",
     },
 
     contrast: {
-      kicker: "Why this is different",
-      title: "Everyone else hands you a tool. This hands you someone to call.",
+      kicker: "How it works",
+      title: "The whole job is one card and three buttons.",
       old: {
-        label: "How it goes today",
+        label: "The usual way",
         steps: [
           "buy a database",
           "sort it in a spreadsheet",
@@ -108,38 +132,37 @@ export const LANDING = {
           "track it in a CRM",
         ],
       },
-      neu: { label: "How it goes here", steps: ["open it", "call"] },
+      neu: { label: "In Anfair", steps: ["open it", "call"] },
       body:
-        "This isn't about having more features. It has fewer. The whole job is one card and three buttons — there is nothing to learn, because there is nothing there.",
+        "There is nothing to set up and nothing to learn. The company on your screen is reserved for you, so nobody else on the team is given it in the meantime. When you are done, the next one arrives.",
     },
 
     evidence: {
-      kicker: "Evidence",
-      title: "No copywriter found this company. Anfair did.",
-      lead:
-        "We asked our own database for a company whose website is letting it down. This came back:",
+      kicker: "An example from the database",
+      title: "This is what one record looks like.",
+      lead: "We asked the database for a company with a lagging website. It returned this:",
       lines: [
-        { k: "sector", v: "a Slovak medical company" },
+        { k: "sector", v: "healthcare" },
         { k: "years of filed accounts", v: "19 in a row" },
         { k: "until the page looks finished on mobile", v: "11.6s" },
         { k: "year in the footer", v: "2005" },
       ],
       punch: "Nobody has told them.",
       body:
-        "This is not a mock-up. It is a Lighthouse measurement taken on mobile, 24 August 2026. The company is masked — we're proving the method, not shaming a business that has never been told.",
+        "Measured on 24 August 2026 with Lighthouse on a mobile connection. We are not naming the company, although we have the name in the database.",
     },
 
     honest: {
-      title: "If Anfair didn't measure it, it doesn't say it.",
+      title: "If Anfair did not measure it, it does not write it.",
       body:
-        "No estimates, no “likely”. When a site can't be read, you get a blank. So you never say a sentence on the phone you can't stand behind.",
+        "If a page cannot be loaded, the field stays empty. You get no estimate and no probability. On the phone you then say only what has been checked.",
     },
 
     close: {
       kicker: "Early access",
-      title: "We're letting the first studios in.",
+      title: "We are letting the first studios in.",
       body:
-        "It isn't public yet. Leave an email and we'll write when the next seats open.",
+        "It is not public yet. Leave an email and we will write when the next seats open.",
       closing: "An honest name for an unfair advantage.",
     },
 

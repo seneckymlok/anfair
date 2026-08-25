@@ -3,9 +3,9 @@ import type { Metadata } from "next";
 import { Landing } from "@/components/marketing/Landing";
 
 export const metadata: Metadata = {
-  title: "Anfair — povie ti, komu zavolať",
+  title: "Anfair. Povie vám, komu zavolať.",
   description:
-    "Anfair nájde firmy, ktorým ich vlastný web škodí, a podá ti ich po jednej — s číslom, s dôvodom a s tým, čo povedať. Pre webové štúdiá.",
+    "Anfair prešiel celý slovenský obchodný register a pozrel sa na weby firiem, ktoré v ňom sú. Dostanete jednu firmu naraz: meno, telefónne číslo a to, čo má na webe zle. Pre webové štúdiá.",
   alternates: { canonical: "/", languages: { sk: "/", en: "/en" } },
 };
 

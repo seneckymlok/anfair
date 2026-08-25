@@ -8,9 +8,20 @@ import { joinWaitlist, type WaitlistState } from "@/app/waitlist-actions";
 export function WaitlistForm({
   size = "default",
   autoFocus = false,
+  // The form used to hold its own English strings, which meant the Slovak
+  // page shipped an English call to action sitting directly under Slovak
+  // copy. Caught by reading the rendered page back rather than the source.
+  copy,
 }: {
   size?: "default" | "large";
   autoFocus?: boolean;
+  copy: {
+    placeholder: string;
+    submit: string;
+    submitting: string;
+    aria: string;
+    small: string;
+  };
 }) {
   const [state, action, pending] = useActionState<WaitlistState | null, FormData>(
     joinWaitlist,
@@ -57,8 +68,8 @@ export function WaitlistForm({
           required
           autoFocus={autoFocus}
           autoComplete="email"
-          placeholder="you@company.com"
-          aria-label="Email address"
+          placeholder={copy.placeholder}
+          aria-label={copy.aria}
           className={`min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint ${
             large ? "py-3 text-[15.5px]" : "py-2.5 text-[14.5px]"
           }`}
@@ -70,7 +81,7 @@ export function WaitlistForm({
             large ? "px-6 py-3 text-[15px]" : "px-5 py-2.5 text-[14px]"
           }`}
         >
-          {pending ? "Adding you…" : "Request early access"}
+          {pending ? copy.submitting : copy.submit}
         </button>
       </div>
       {state && !state.ok && (
@@ -79,7 +90,7 @@ export function WaitlistForm({
         </p>
       )}
       <p className={`pl-4 text-faint ${large ? "mt-3 text-[13px]" : "mt-2.5 text-[12.5px]"}`}>
-        First lenses open for Czech and Slovak markets. No spam, one note when it&apos;s your turn.
+        {copy.small}
       </p>
     </form>
   );
