@@ -359,12 +359,19 @@ export default async function Home() {
   // Tiering happens in the book now, so the old results/thin split collapses:
   // both are settled leads, and lib/tiers draws the line the Lens defines.
   const bookLeads = [...results, ...thin];
-  const hasLeads = bookLeads.length > 0;
-  // Nothing under the question yet: the panels below all render null, so the
-  // page is the question alone and it should sit in the middle of the frame
-  // rather than hang from a guessed percentage of the viewport.
-  const heroOnly =
-    !hasLeads && researching.length === 0 && huntRows.length === 0;
+  // Only the companies from the hunt that just finished are shown here; the
+  // rest of the book lives on /kniha.
+  const freshLeads = bookLeads.filter((l) => freshLeadIds.includes(l.id));
+  // Whether anything at all renders under the question. Keyed on what the two
+  // panels below actually decide to draw, not on whether the org owns leads:
+  // an org with a full book still sees the question alone whenever no hunt is
+  // running and none just finished, which is most of the time. Reading
+  // bookLeads here instead left the page top-aligned in exactly that case --
+  // the common one, and the one this centring exists for.
+  const panelLive =
+    researching.length > 0 ||
+    huntRows.some((h) => h.status === "active" || h.status === "exhausted");
+  const heroOnly = !panelLive && freshLeads.length === 0;
 
   return (
     <AppShell
@@ -377,13 +384,21 @@ export default async function Home() {
       <div className="scroll-y h-full">
         <div
           className={`mx-auto flex w-full max-w-4xl flex-col px-6 ${
-            heroOnly
-              ? "min-h-full justify-center pb-[12vh] pt-10"
-              : "pb-16 pt-14"
+            heroOnly ? "min-h-full pb-[10vh] pt-10" : "pb-16 pt-14"
           }`}
         >
         {/* ── otázka ── */}
-        <section className="flex flex-col items-center text-center">
+        {/* Centred with auto margins rather than justify-center: this column
+            is inside a scroll container, and a centred flex child that grows
+            past the frame has its overflowing top clipped out of reach. Auto
+            margins give the same centring and simply stop when there is no
+            free space left. The bottom pad is the optical correction -- dead
+            centre reads low. */}
+        <section
+          className={`flex flex-col items-center text-center ${
+            heroOnly ? "my-auto" : ""
+          }`}
+        >
           <h1 className="flex items-center gap-3 font-serif text-[2.125rem] leading-none tracking-tight text-ink">
             <Logo size={36} />
             Koho dnes hľadáme?
@@ -421,7 +436,7 @@ export default async function Home() {
             /kniha is that clicking a stage shows you exactly those companies. */}
         {/* ── čo prieskum našiel ── */}
         <HuntResults
-          leads={bookLeads.filter((l) => freshLeadIds.includes(l.id))}
+          leads={freshLeads}
           funnel={freshHunt}
           bookTotal={(book ?? []).length}
         />
