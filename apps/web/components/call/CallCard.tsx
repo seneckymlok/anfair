@@ -20,6 +20,7 @@ import {
   type ActionState,
   type CallCard as Card,
 } from "@/app/actions";
+import { CallPrepBullets } from "@/components/call/CallPrepBullets";
 import { Dossier, type DossierData } from "@/components/call/Dossier";
 
 function reasons(card: Card): string[] {
@@ -134,6 +135,10 @@ export function CallCard({
             {loadingDossier ? "…" : "Celá analýza"}
           </button>
         )}
+
+        <div className="mt-3">
+          <CallPrepBullets companyId={card.company_id} />
+        </div>
 
         <input
           value={note}

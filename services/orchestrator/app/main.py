@@ -28,7 +28,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import clarify, credits, dispatch, rag, scheduler, telemetry, worker
+from . import call_prep, clarify, credits, dispatch, rag, scheduler, telemetry, worker
 from .agent import LensRequest, resolve_lens_request
 from .auth import Identity, get_identity
 from .credits import require_credits
@@ -602,6 +602,20 @@ class DraftEnqueuedResponse(BaseModel):
     credit_balance: int
 
 
+class CallPrepRequest(BaseModel):
+    # What the caller personally noticed looking at the site or its socials --
+    # not a measurement, and told to the model as exactly that. See
+    # call_prep.py's module docstring for why this stays separate from
+    # <source_data> rather than being folded into it.
+    extra_context: str | None = None
+
+
+class CallPrepResponse(BaseModel):
+    bullets: list[str]
+    follow_up_question: str | None
+    credit_balance: int
+
+
 @app.post(
     "/leads/{lead_id}/draft",
     response_model=DraftEnqueuedResponse,
@@ -673,4 +687,36 @@ async def draft_lead(
     )
     return DraftEnqueuedResponse(
         draft_job_id=str(job_id), status="queued", credit_balance=balance
+    )
+
+
+@app.post("/companies/{company_id}/call-prep", response_model=CallPrepResponse)
+async def call_prep_route(
+    company_id: UUID,
+    body: CallPrepRequest,
+    identity: Identity = Depends(require_credits("ai.call_prep")),
+):
+    """Two to four grounded talking points for a company already in the
+    pool, and an optional question inviting the caller's own observation.
+
+    Synchronous rather than queued, unlike /leads/{id}/draft: this is one
+    "fast"-role call producing a handful of short sentences, not the 3-step
+    chain, so there is nothing worth a background job here. Companies are
+    shared across the whole product rather than owned per organization (like
+    next_call and search_companies), so no org-scoped existence check beyond
+    the credit charge itself."""
+    result = await call_prep.suggest_bullets(str(company_id), body.extra_context)
+    if result is None:
+        await credits.refund(identity.org_id, "ai.call_prep")
+        raise HTTPException(status_code=404, detail={"error": "company_not_found"})
+
+    pool = await get_pool()
+    balance = await pool.fetchval(
+        "select balance_credits from internal_wallets where org_id = $1",
+        identity.org_id,
+    )
+    return CallPrepResponse(
+        bullets=result["bullets"],
+        follow_up_question=result["follow_up_question"],
+        credit_balance=balance,
     )

@@ -3,8 +3,8 @@ import { redirect } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { MyLeads, type MyLead } from "@/components/call/MyLeads";
 import { scoreboard, signOut } from "@/app/actions";
-import { StatLink } from "@/components/StatLink";
 import { Leaderboard } from "@/components/call/Leaderboard";
+import { StatLink } from "@/components/StatLink";
 import { ScoreStrip } from "@/components/call/ScoreStrip";
 import { supabaseServer } from "@/lib/supabase/server";
 
@@ -33,13 +33,23 @@ export default async function MyPage() {
     weekly_client_target: number | null;
   } | null;
 
+  // Same shape Knižnica fetches for its own leads, plus municipality (which
+  // the calling card wants and the library's own list does not). Fetching it
+  // is what lets a lead opened from Moje use the exact same detail panel as
+  // one opened from Knižnica -- richer notes here cost this query, not a
+  // second note-taking component.
   const [{ data: leadRows }, { data: wallet }, scores] = await Promise.all([
     supabase
       .from("leads")
-      .select("id, status, updated_at, companies(id, name, municipality)")
+      .select(
+        `id, status, priority_score, priority_flag, signals, notes, created_at, updated_at, assigned_to,
+         companies(id, name, ico, country, municipality, website_url, website_verification),
+         lenses(priority_threshold, signal_weights),
+         drafts(id)`,
+      )
       .eq("assigned_to", user.id)
       .order("updated_at", { ascending: false })
-      .limit(100),
+      .limit(200),
     supabase
       .from("internal_wallets")
       .select("balance_credits")
@@ -54,16 +64,17 @@ export default async function MyPage() {
   const companyIds = (leadRows ?? [])
     .map((r) => (r.companies as unknown as { id?: string } | null)?.id)
     .filter((id): id is string => Boolean(id));
-  const { data: phoneRows } = companyIds.length
+  const { data: contactRows } = companyIds.length
     ? await supabase
         .from("contacts")
-        .select("company_id, value, confidence")
-        .eq("kind", "phone")
+        .select("company_id, kind, value, confidence")
         .in("company_id", companyIds)
     : { data: [] };
   const phoneByCompany = new Map<string, string>();
-  for (const c of phoneRows ?? []) {
-    if (!phoneByCompany.has(c.company_id as string))
+  const contactedCompanies = new Set<string>();
+  for (const c of contactRows ?? []) {
+    contactedCompanies.add(c.company_id as string);
+    if (c.kind === "phone" && !phoneByCompany.has(c.company_id as string))
       phoneByCompany.set(c.company_id as string, c.value as string);
   }
 
@@ -72,8 +83,6 @@ export default async function MyPage() {
   // starting a new search. "Získaných" is dropped here rather than repeated
   // -- MyLeads already states it inline, and ScoreStrip states it again as
   // clients_total, so a third copy would be noise rather than a number.
-  // Computed from leadRows already in hand: no second query for a handful of
-  // counts over data this page fetches anyway.
   const REPLIED = new Set(["replied", "interested", "won"]);
   const TOUCHED = new Set(["contacted", "replied", "interested", "won", "lost"]);
   const statusCounts: Record<string, number> = {};
@@ -88,15 +97,39 @@ export default async function MyPage() {
     const company = row.companies as unknown as {
       id: string;
       name: string;
+      ico: string;
+      country: string;
       municipality: string | null;
+      website_url: string | null;
+      website_verification: string | null;
     } | null;
     return {
       id: row.id as string,
       status: row.status as string,
+      priority_score: row.priority_score as number,
+      priority_flag: row.priority_flag as string | null,
+      signals: row.signals as Record<string, boolean> | null,
+      notes: row.notes as string | null,
+      created_at: row.created_at as string,
       updated_at: row.updated_at as string,
+      assigned_to: row.assigned_to as string | null,
+      lens: row.lenses as unknown as {
+        priority_threshold: number;
+        signal_weights: Record<string, number>;
+      } | null,
+      hasDraft: ((row.drafts as unknown as { id: string }[]) ?? []).length > 0,
       company: company
-        ? { name: company.name, municipality: company.municipality }
+        ? {
+            id: company.id,
+            name: company.name,
+            ico: company.ico,
+            country: company.country,
+            municipality: company.municipality,
+            website_url: company.website_url,
+            website_verification: company.website_verification,
+          }
         : null,
+      hasContact: company ? contactedCompanies.has(company.id) : false,
       phone: company ? (phoneByCompany.get(company.id) ?? null) : null,
     };
   });
@@ -119,7 +152,8 @@ export default async function MyPage() {
           Moje
         </h1>
         <p className="mx-auto mt-2 max-w-xs text-center text-[13.5px] leading-relaxed text-muted">
-          Firmy, ktoré si si zobrala. Keď z niektorej bude klient, klikni.
+          Firmy, ktoré si si zobrala. Klikni na jednu a zapíš si k nej, čo
+          treba.
         </p>
         <div className="mt-8">
           <ScoreStrip
@@ -153,7 +187,7 @@ export default async function MyPage() {
             </section>
           )}
 
-          <MyLeads leads={leads} />
+          <MyLeads leads={leads} currentUserId={user.id} />
           <Leaderboard scores={scores} meId={user.id} />
         </div>
         </div>

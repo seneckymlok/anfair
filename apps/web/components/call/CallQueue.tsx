@@ -102,6 +102,13 @@ export function CallQueue({
         dnes vybavené: <span className="text-ink">{today}</span>
       </p>
       <CallCard
+        // Without this, React reuses the same CallCard instance across
+        // hand-outs -- same component, same position in the tree -- so its
+        // local state (the note field, an opened dossier, and now AI
+        // bullets) survived into the next company until touched by hand.
+        // attempt_id is unique per hand-out, so a fresh company always means
+        // a fresh mount and a clean card.
+        key={card.attempt_id}
         card={card}
         onDone={() => {
           setToday((n) => n + 1);

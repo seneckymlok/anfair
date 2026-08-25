@@ -885,6 +885,49 @@ export async function searchCompanies(query: string): Promise<CompanyHit[]> {
   return (data as CompanyHit[] | null) ?? [];
 }
 
+export type CallPrep =
+  | {
+      ok: true;
+      bullets: string[];
+      followUpQuestion: string | null;
+      creditBalance: number;
+    }
+  | { ok: false; message: string };
+
+/** Two to four grounded talking points for one company, plus an optional
+ * question inviting whatever the caller noticed that no scraper would catch.
+ *
+ * A real model call (see call_prep.py for the grounding rule), so unlike
+ * companyDossier this costs credits and is fetched on request, not on every
+ * hand-out -- the queue moves forty times an hour and most calls need only
+ * the free static reasons already on the card.
+ *
+ * `extraContext`, when passed, is the caller's own observation from looking
+ * at the site or its socials just now -- a second real call that folds it in,
+ * never treated as a measurement Anfair itself made. */
+export async function suggestCallBullets(
+  companyId: string,
+  extraContext?: string,
+): Promise<CallPrep> {
+  const { status, body } = await orchestratorFetch(
+    `/companies/${companyId}/call-prep`,
+    {
+      method: "POST",
+      body: JSON.stringify({ extra_context: extraContext || null }),
+    },
+  );
+  if (status === 402)
+    return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
+  if (status === 404) return { ok: false, message: "Firma sa nenašla." };
+  if (status !== 200) return { ok: false, message: `Chyba enginu (${status}).` };
+  return {
+    ok: true,
+    bullets: (body.bullets as string[]) ?? [],
+    followUpQuestion: (body.follow_up_question as string | null) ?? null,
+    creditBalance: body.credit_balance as number,
+  };
+}
+
 /** Everything already gathered about one company. Fetches nothing new and
  * charges nothing -- the instant half of an analysis. */
 export async function companyDossier(companyId: string) {

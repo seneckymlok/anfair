@@ -2,25 +2,32 @@
 
 /** The companies somebody is working, and the one button this all exists for.
  *
- * Deliberately not the library. /kniha shows every lead in the organisation
- * with filters, folders, a dossier and a letter -- everything you could want
- * once. This shows what somebody said yes to on the phone and the single next
- * thing to do about it, which is what they need forty times a week.
+ * Deliberately not the library's own list view. /kniha filters, sorts and
+ * groups every lead in the organisation; this is a short list of what one
+ * person is holding right now, which is what they need forty times a week.
+ *
+ * Clicking a card opens the same detail panel Knižnica uses -- pinned note,
+ * full history, the dossier -- so "richer notes" did not need a second
+ * note-taking surface built for this page specifically.
  */
 
 import { startTransition, useActionState, useState } from "react";
 import { deleteLead, markWon, type ActionState } from "@/app/actions";
 import { Confetti } from "@/components/call/Confetti";
+import { LeadDetailDrawer } from "@/components/library/LeadDetailDrawer";
+import type { LibraryLead } from "@/components/library/Library";
 
-export type MyLead = {
-  id: string;
-  status: string;
-  updated_at: string;
-  company: { name: string; municipality: string | null } | null;
+/** A LibraryLead plus what this page's own card needs to show without
+ * opening the drawer: the phone (why anyone is here) and the town (context
+ * while dialling). A structural superset, so it can be handed to
+ * LeadDetailDrawer wherever a LibraryLead is expected. */
+export type MyLead = LibraryLead & {
+  company: (LibraryLead["company"] & { municipality: string | null }) | null;
   phone: string | null;
 };
 
 const STATUS_LABEL: Record<string, string> = {
+  new: "nová",
   interested: "má záujem",
   contacted: "oslovená",
   replied: "odpovedali",
@@ -28,12 +35,16 @@ const STATUS_LABEL: Record<string, string> = {
   lost: "nevyšlo",
 };
 
-export function MyLeads({ leads }: { leads: MyLead[] }) {
+export function MyLeads({
+  leads,
+  currentUserId,
+}: {
+  leads: MyLead[];
+  currentUserId: string;
+}) {
   const [celebrating, setCelebrating] = useState(false);
-  // Which lead is asking to be confirmed. Deleting takes everything with it
-  // and cannot be undone, so it costs two clicks -- but the second one is
-  // right there, not behind a modal that stops the rest of the page.
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [openLead, setOpenLead] = useState<MyLead | null>(null);
   const [, removeAction, removing] = useActionState<ActionState | null, FormData>(
     deleteLead,
     null,
@@ -43,8 +54,6 @@ export function MyLeads({ leads }: { leads: MyLead[] }) {
       const result = await markWon(prev, fd);
       if (result.ok) {
         setCelebrating(true);
-        // A short, quiet chime built from an oscillator: no audio file to
-        // ship, and nothing plays until somebody actually wins.
         try {
           const Ctx =
             window.AudioContext ||
@@ -89,6 +98,13 @@ export function MyLeads({ leads }: { leads: MyLead[] }) {
   return (
     <>
       {celebrating && <Confetti onDone={() => setCelebrating(false)} />}
+      {openLead && (
+        <LeadDetailDrawer
+          lead={openLead}
+          currentUserId={currentUserId}
+          onClose={() => setOpenLead(null)}
+        />
+      )}
 
       {won.length > 0 && (
         <p className="mb-6 text-center text-[13px] text-faint">
@@ -100,33 +116,84 @@ export function MyLeads({ leads }: { leads: MyLead[] }) {
         {open.map((lead) => (
           <div
             key={lead.id}
-            className="rounded-2xl border border-edge bg-surface p-5"
+            className="t rounded-2xl border border-edge bg-surface p-5 hover:border-edge-2"
           >
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-serif text-[19px] tracking-tight">
-                {lead.company?.name ?? "—"}
-              </h3>
-              <span className="text-[12px] text-faint">
-                {STATUS_LABEL[lead.status] ?? lead.status}
-              </span>
-            </div>
-            {lead.company?.municipality && (
-              <p className="mt-0.5 text-[12.5px] text-faint">
-                {lead.company.municipality}
-              </p>
-            )}
+            {/* The card itself opens the panel; the buttons inside stop that
+                click from reaching it, so a fast "🎉" tap never has to fight
+                a note editor for focus. */}
+            <button
+              onClick={() => setOpenLead(lead)}
+              className="t w-full text-left"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="font-serif text-[19px] tracking-tight">
+                  {lead.company?.name ?? "—"}
+                </h3>
+                <span className="text-[12px] text-faint">
+                  {STATUS_LABEL[lead.status] ?? lead.status}
+                </span>
+              </div>
+              {lead.company?.municipality && (
+                <p className="mt-0.5 text-[12.5px] text-faint">
+                  {lead.company.municipality}
+                </p>
+              )}
+              {lead.notes && (
+                <p className="mt-2 line-clamp-2 rounded-lg bg-bg/60 px-2.5 py-1.5 text-[12.5px] leading-snug text-muted">
+                  {lead.notes}
+                </p>
+              )}
+            </button>
+
             {lead.phone && (
               <a
                 href={`tel:${lead.phone.replace(/\s/g, "")}`}
+                onClick={(e) => e.stopPropagation()}
                 className="t mt-2 inline-block text-[15px] text-ink hover:text-white"
               >
                 {lead.phone}
               </a>
             )}
 
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <button
+                onClick={() => setOpenLead(lead)}
+                className="t text-[12.5px] text-faint hover:text-ink"
+              >
+                {lead.notes ? "Upraviť poznámku" : "+ Pridať poznámku"}
+              </button>
+              {confirming === lead.id ? (
+                <div className="flex items-center gap-3 text-[12.5px]">
+                  <span className="text-faint">Naozaj?</span>
+                  <form action={(fd) => startTransition(() => removeAction(fd))}>
+                    <input type="hidden" name="lead_id" value={lead.id} />
+                    <button
+                      disabled={removing}
+                      className="t text-danger hover:underline disabled:opacity-40"
+                    >
+                      Zmazať
+                    </button>
+                  </form>
+                  <button
+                    onClick={() => setConfirming(null)}
+                    className="t text-faint hover:text-ink"
+                  >
+                    Späť
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setConfirming(lead.id)}
+                  className="t text-[12.5px] text-faint hover:text-ink"
+                >
+                  Zmazať
+                </button>
+              )}
+            </div>
+
             <form
               action={(fd) => startTransition(() => action(fd))}
-              className="mt-4"
+              className="mt-3"
             >
               <input type="hidden" name="lead_id" value={lead.id} />
               <button
@@ -136,36 +203,6 @@ export function MyLeads({ leads }: { leads: MyLead[] }) {
                 🎉 Je to klient!
               </button>
             </form>
-
-            {confirming === lead.id ? (
-              <div className="mt-3 flex items-center justify-end gap-3 text-[12.5px]">
-                <span className="text-faint">Naozaj zmazať?</span>
-                <form
-                  action={(fd) => startTransition(() => removeAction(fd))}
-                >
-                  <input type="hidden" name="lead_id" value={lead.id} />
-                  <button
-                    disabled={removing}
-                    className="t text-danger hover:underline disabled:opacity-40"
-                  >
-                    Áno, zmazať
-                  </button>
-                </form>
-                <button
-                  onClick={() => setConfirming(null)}
-                  className="t text-faint hover:text-ink"
-                >
-                  Späť
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={() => setConfirming(lead.id)}
-                className="t mt-3 block w-full text-right text-[12.5px] text-faint hover:text-ink"
-              >
-                Zmazať
-              </button>
-            )}
           </div>
         ))}
       </div>
@@ -177,9 +214,13 @@ export function MyLeads({ leads }: { leads: MyLead[] }) {
           </p>
           <div className="mt-2 space-y-1.5">
             {won.map((lead) => (
-              <p key={lead.id} className="text-[13.5px] text-muted">
+              <button
+                key={lead.id}
+                onClick={() => setOpenLead(lead)}
+                className="t block w-full text-left text-[13.5px] text-muted hover:text-ink"
+              >
                 {lead.company?.name ?? "—"}
-              </p>
+              </button>
             ))}
           </div>
         </div>
