@@ -15,7 +15,7 @@ export default async function SettingsPage() {
 
   const { data: membership } = await supabase
     .from("organization_members")
-    .select("org_id")
+    .select("org_id, role")
     .limit(1)
     .maybeSingle();
   if (!membership) redirect("/onboarding");
@@ -42,6 +42,7 @@ export default async function SettingsPage() {
       orgName={org.name ?? ""}
       balance={wallet?.balance_credits ?? 0}
       userEmail={user.email ?? ""}
+      isOwner={membership.role === "owner"}
       signOut={signOut}
     >
       <div className="scroll-y h-full">

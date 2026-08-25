@@ -19,7 +19,7 @@ export default async function CallPage() {
     supabase.auth.getUser(),
     supabase
       .from("organization_members")
-      .select("org_id, organizations(name, weekly_client_target)")
+      .select("org_id, role, organizations(name, weekly_client_target)")
       .limit(1)
       .maybeSingle(),
   ]);
@@ -58,6 +58,7 @@ export default async function CallPage() {
       orgName={org?.name ?? "Vaša organizácia"}
       balance={wallet?.balance_credits ?? 0}
       userEmail={user.email ?? ""}
+      isOwner={membership.role === "owner"}
       signOut={signOut}
     >
       {/* AppShell's <main> is overflow-hidden so master-detail pages can

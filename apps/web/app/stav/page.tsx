@@ -62,7 +62,7 @@ export default async function StatusPage() {
 
   const { data: membership } = await supabase
     .from("organization_members")
-    .select("org_id")
+    .select("org_id, role")
     .limit(1)
     .maybeSingle();
   if (!membership) redirect("/onboarding");
@@ -103,6 +103,7 @@ export default async function StatusPage() {
       orgName={orgName}
       balance={balance}
       userEmail={user.email ?? ""}
+      isOwner={membership.role === "owner"}
       signOut={signOut}
     >
       {/* Always polling: this page exists to show a clock that may have

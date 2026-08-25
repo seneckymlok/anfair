@@ -20,6 +20,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Wordmark } from "@/components/Logo";
 import {
+  IconCheck,
   IconChevron,
   IconLibrary,
   IconLogout,
@@ -29,31 +30,41 @@ import {
   IconSettings,
 } from "@/components/icons";
 
+// Volať first: it is the screen the team lives in, and the rail should read in
+// the order the day actually goes -- ring somebody, then work what came of it,
+// then the wider library behind both. Stav is owner-only: it is the pool's
+// operating dashboard (fond size, ingest throughput, filing coverage), and
+// none of it changes who a member should call next -- it answers a different
+// question than the one this rail otherwise exists to serve.
 const NAV = [
-  // Volať first: it is the screen the team lives in, and the rail should read
-  // in the order the day actually goes -- ring somebody, then work what came
-  // of it, then the wider library behind both.
   { href: "/volat", label: "Volať", Icon: IconPhone },
-  { href: "/moje", label: "Moje", Icon: IconLibrary },
+  { href: "/moje", label: "Moje", Icon: IconCheck },
   { href: "/app", label: "Prieskum", Icon: IconSearch },
   { href: "/kniha", label: "Knižnica", Icon: IconLibrary },
-  { href: "/stav", label: "Stav", Icon: IconPulse },
 ];
+
+const OWNER_NAV = { href: "/stav", label: "Stav", Icon: IconPulse };
 
 export function AppShell({
   orgName,
   balance,
   userEmail,
+  isOwner = false,
   signOut,
   children,
 }: {
   orgName: string;
   balance: number;
   userEmail: string;
+  /** Whether the signed-in person owns the organization. Gates Stav, the
+   * pool's own operating dashboard -- a member's day starts and ends in
+   * Volať, and the fond's ingest throughput is not a decision they make. */
+  isOwner?: boolean;
   signOut: () => Promise<void>;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const nav = isOwner ? [...NAV, OWNER_NAV] : NAV;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -86,7 +97,7 @@ export function AppShell({
         </div>
 
         <nav className="flex flex-col gap-0.5 px-2" aria-label="Hlavná navigácia">
-          {NAV.map(({ href, label, Icon }) => {
+          {nav.map(({ href, label, Icon }) => {
             const active = pathname === href;
             return (
               <Link
@@ -172,7 +183,7 @@ export function AppShell({
             <Wordmark height={16} />
           </Link>
           <nav className="flex items-center gap-1" aria-label="Hlavná navigácia">
-            {NAV.map(({ href, label, Icon }) => (
+            {nav.map(({ href, label, Icon }) => (
               <Link
                 key={href}
                 href={href}

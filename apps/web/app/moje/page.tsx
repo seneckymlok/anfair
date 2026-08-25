@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { MyLeads, type MyLead } from "@/components/call/MyLeads";
 import { scoreboard, signOut } from "@/app/actions";
+import { StatLink } from "@/components/StatLink";
 import { Leaderboard } from "@/components/call/Leaderboard";
 import { ScoreStrip } from "@/components/call/ScoreStrip";
 import { supabaseServer } from "@/lib/supabase/server";
@@ -20,7 +21,7 @@ export default async function MyPage() {
     supabase.auth.getUser(),
     supabase
       .from("organization_members")
-      .select("org_id, organizations(name, weekly_client_target)")
+      .select("org_id, role, organizations(name, weekly_client_target)")
       .limit(1)
       .maybeSingle(),
   ]);
@@ -66,6 +67,23 @@ export default async function MyPage() {
       phoneByCompany.set(c.company_id as string, c.value as string);
   }
 
+  // My own pipeline, not the org's: this used to be a whole-book tile row on
+  // Prieskum, which stopped making sense once that page's job narrowed to
+  // starting a new search. "Získaných" is dropped here rather than repeated
+  // -- MyLeads already states it inline, and ScoreStrip states it again as
+  // clients_total, so a third copy would be noise rather than a number.
+  // Computed from leadRows already in hand: no second query for a handful of
+  // counts over data this page fetches anyway.
+  const REPLIED = new Set(["replied", "interested", "won"]);
+  const TOUCHED = new Set(["contacted", "replied", "interested", "won", "lost"]);
+  const statusCounts: Record<string, number> = {};
+  for (const row of leadRows ?? []) {
+    const st = row.status as string;
+    statusCounts[st] = (statusCounts[st] ?? 0) + 1;
+  }
+  const touched = [...TOUCHED].reduce((n, s) => n + (statusCounts[s] ?? 0), 0);
+  const replies = [...REPLIED].reduce((n, s) => n + (statusCounts[s] ?? 0), 0);
+
   const leads: MyLead[] = (leadRows ?? []).map((row) => {
     const company = row.companies as unknown as {
       id: string;
@@ -88,6 +106,7 @@ export default async function MyPage() {
       orgName={org?.name ?? "Vaša organizácia"}
       balance={wallet?.balance_credits ?? 0}
       userEmail={user.email ?? ""}
+      isOwner={membership.role === "owner"}
       signOut={signOut}
     >
       {/* AppShell's <main> is overflow-hidden so master-detail pages can
@@ -108,6 +127,32 @@ export default async function MyPage() {
             target={org?.weekly_client_target ?? 3}
             orgId={membership.org_id}
           />
+
+          {leads.length > 0 && (
+            // Three, not four: a fourth "waiting to be contacted" tile would
+            // have linked to a filtered /kniha view that mixes in unclaimed
+            // leads too, since the library has no "assigned to me" filter --
+            // showing more companies than the number promised. Better three
+            // honest tiles than four where one overstates its own link.
+            <section
+              aria-label="Prehľad"
+              className="mb-8 grid grid-cols-3 gap-2"
+            >
+              <StatLink href="/kniha" value={leads.length} label="mojich leadov" />
+              <StatLink
+                href="/kniha?stav=contacted"
+                value={touched}
+                label="oslovených"
+              />
+              <StatLink
+                href="/kniha?stav=replied"
+                value={`${touched ? Math.round((replies / touched) * 100) : 0}%`}
+                label="miera odpovedí"
+                tone="text-lime-strong"
+              />
+            </section>
+          )}
+
           <MyLeads leads={leads} />
           <Leaderboard scores={scores} meId={user.id} />
         </div>

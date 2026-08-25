@@ -2,10 +2,12 @@
 
 /** Find one company by name or IČO.
  *
- * The prompt box above answers "who should I be talking to". This answers
- * "what do we have on Tatrabanka" -- the question somebody asks when a name
- * comes up in a meeting, which the prompt box cannot answer at all because it
- * is built to describe a kind of company rather than name one.
+ * The prompt box answers "who should I be talking to" by describing a kind of
+ * company. This answers "what do we have on Tatrabanka" -- naming one instead
+ * -- which the prompt box cannot do at all. SearchToggle mounts this in place
+ * of HuntFlow rather than beside it, so the page only ever shows one input
+ * pill; styled to match that pill exactly is what makes swapping between them
+ * read as a mode change rather than a different tool.
  *
  * Typing is debounced rather than searched on every keystroke: the query is
  * indexed and fast (1.2ms over 374 000 rows) but it is still a round trip, and
@@ -55,16 +57,29 @@ export function CompanySearch() {
   }, [query]);
 
   return (
-    <div>
-      <input
-        value={query}
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setOpen(null);
-        }}
-        placeholder="Nájsť firmu podľa názvu alebo IČO"
-        className="t w-full rounded-xl border border-edge bg-surface px-4 py-3 text-[14px] outline-none placeholder:text-faint focus:border-edge-2"
-      />
+    <div className="mt-8 w-full max-w-2xl text-left">
+      {/* Same pill HuntFlow uses -- border, radius, shadow, focus ring -- so
+          the two modes occupy one visual slot rather than reading as separate
+          tools stacked on the page. */}
+      <div className="t flex items-center gap-2 rounded-[28px] border border-edge bg-surface pl-4 pr-2.5 py-2 shadow-[0_1px_0_0_rgba(255,255,255,0.03)_inset,0_8px_24px_-16px_rgba(0,0,0,0.6)] focus-within:border-edge-2">
+        <input
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(null);
+          }}
+          placeholder="Názov firmy alebo IČO"
+          aria-label="Nájsť firmu podľa názvu alebo IČO"
+          autoFocus
+          className="min-w-0 flex-1 bg-transparent px-1 py-2 text-[15px] outline-none placeholder:text-muted"
+        />
+        <span
+          aria-hidden
+          className="flex h-9 w-9 shrink-0 items-center justify-center text-faint"
+        >
+          {busy ? "…" : "⌕"}
+        </span>
+      </div>
 
       {open && (
         <div className="mt-3 rounded-2xl border border-edge bg-surface p-5">

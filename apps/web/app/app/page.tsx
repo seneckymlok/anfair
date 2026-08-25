@@ -3,8 +3,7 @@ import { redirect } from "next/navigation";
 import { supabaseServer } from "@/lib/supabase/server";
 import { signOut } from "@/app/actions";
 import { AutoRefresh } from "@/components/AutoRefresh";
-import { CompanySearch } from "@/components/CompanySearch";
-import { HuntForm } from "@/components/HuntForm";
+import { SearchToggle } from "@/components/SearchToggle";
 import { type Lead } from "@/components/LeadRow";
 import { HuntResults } from "@/components/HuntResults";
 import type { AwardRow, ContactRow } from "@/lib/findings";
@@ -15,7 +14,6 @@ import {
 } from "@/components/ResearchPanel";
 import { Logo } from "@/components/Logo";
 import { AppShell } from "@/components/AppShell";
-import { WatchPanel, type WatchCard } from "@/components/WatchPanel";
 import { isThin, pendingJobs } from "@/lib/findings";
 
 export const dynamic = "force-dynamic";
@@ -50,7 +48,7 @@ export default async function Home() {
     // already joins to it.
     supabase
       .from("organization_members")
-      .select("org_id, organizations(name, sender_name)")
+      .select("org_id, role, organizations(name, sender_name)")
       .limit(1)
       .maybeSingle(),
   ]);
@@ -245,9 +243,6 @@ export default async function Home() {
   const watchPromptById = new Map(
     (watchRows ?? []).map((w) => [w.id as string, w.prompt as string]),
   );
-  const lensNameById = new Map(
-    (lenses ?? []).map((l) => [l.id as string, l.name as string]),
-  );
   const lensById = new Map(
     (lenses ?? []).map((l) => [
       l.id,
@@ -342,17 +337,6 @@ export default async function Home() {
     qualified: qualifiedByHunt.get(h.id as string) ?? 0,
   }));
 
-  const watchCards: WatchCard[] = (watchRows ?? []).map((w) => ({
-    id: w.id as string,
-    prompt: w.prompt as string,
-    status: w.status as string,
-    max_leads_per_day: w.max_leads_per_day as number,
-    leads_created: w.leads_created as number,
-    last_run_at: w.last_run_at as string | null,
-    created_at: w.created_at as string,
-    lens_name: lensNameById.get(w.lens_id as string) ?? null,
-  }));
-
   // The hunt that just finished. The hunts query above already limits itself
   // to active or recently-updated rows, so anything here in a settled state
   // finished inside that window — which is exactly when "where did the
@@ -377,21 +361,12 @@ export default async function Home() {
   const bookLeads = [...results, ...thin];
   const hasLeads = bookLeads.length > 0;
 
-  // ── Výsledková analytika cez celú knihu leadov ──
-  const counts: Record<string, number> = {};
-  const REPLIED = new Set(["replied", "interested", "won"]);
-  const TOUCHED = new Set(["contacted", "replied", "interested", "won", "lost"]);
-  for (const l of book ?? []) {
-    counts[l.status] = (counts[l.status] ?? 0) + 1;
-  }
-  const touched = [...TOUCHED].reduce((n, s) => n + (counts[s] ?? 0), 0);
-  const replies = [...REPLIED].reduce((n, s) => n + (counts[s] ?? 0), 0);
-
   return (
     <AppShell
       orgName={orgName}
       balance={balance}
       userEmail={user.email ?? ""}
+      isOwner={membership.role === "owner"}
       signOut={signOut}
     >
       <div className="scroll-y h-full">
@@ -406,18 +381,7 @@ export default async function Home() {
             <Logo size={40} />
             Koho dnes hľadáme?
           </h1>
-          <HuntForm />
-
-          {/* Two different questions, so two inputs rather than one that tries
-              to guess which was meant. The prompt describes a kind of company;
-              this names one. Second because describing is the everyday use and
-              naming is the occasional one. */}
-          <div className="mt-8 border-t border-edge pt-6">
-            <p className="mb-2.5 text-[12px] uppercase tracking-wide text-faint">
-              Alebo hľadaj konkrétnu firmu
-            </p>
-            <CompanySearch />
-          </div>
+          <SearchToggle />
         </section>
 
         {/* The badge that used to carry this lived in the top bar, which no
@@ -448,32 +412,6 @@ export default async function Home() {
         {/* Every number here is a way into the library, not a readout: a count
             you cannot act on is decoration, and the whole point of the rail on
             /kniha is that clicking a stage shows you exactly those companies. */}
-        {(book ?? []).length > 0 && (
-          <section
-            aria-label="Prehľad"
-            className="mx-auto mt-16 grid max-w-2xl grid-cols-2 gap-2 sm:grid-cols-4"
-          >
-            <StatLink href="/kniha" value={(book ?? []).length} label="leadov" />
-            <StatLink
-              href="/kniha?stav=contacted"
-              value={touched}
-              label="oslovených"
-            />
-            <StatLink
-              href="/kniha?stav=replied"
-              value={`${touched ? Math.round((replies / touched) * 100) : 0}%`}
-              label="miera odpovedí"
-              tone="text-lime-strong"
-            />
-            <StatLink
-              href="/kniha?stav=won"
-              value={counts["won"] ?? 0}
-              label="získaných"
-              tone="text-verify"
-            />
-          </section>
-        )}
-
         {/* ── čo prieskum našiel ── */}
         <HuntResults
           leads={bookLeads.filter((l) => freshLeadIds.includes(l.id))}
@@ -481,36 +419,8 @@ export default async function Home() {
           bookTotal={(book ?? []).length}
         />
 
-        <WatchPanel watches={watchCards} />
         </div>
       </div>
     </AppShell>
-  );
-}
-
-/** A number worth clicking. Each one lands in the library already filtered to
- * the companies it counted, so the overview and the work share one vocabulary
- * instead of the overview being a dead end. */
-function StatLink({
-  href,
-  value,
-  label,
-  tone,
-}: {
-  href: string;
-  value: number | string;
-  label: string;
-  tone?: string;
-}) {
-  return (
-    <Link
-      href={href}
-      className="t rounded-xl border border-edge bg-surface px-4 py-3 text-center hover:border-edge-2 hover:bg-surface-2"
-    >
-      <span className={`block text-[19px] font-semibold tabular-nums ${tone ?? "text-ink"}`}>
-        {value}
-      </span>
-      <span className="mt-0.5 block text-[12px] text-muted">{label}</span>
-    </Link>
   );
 }
