@@ -57,7 +57,7 @@ export function CompanySearch() {
   }, [query]);
 
   return (
-    <div className="mt-8 w-full max-w-2xl text-left">
+    <div className="w-full text-left">
       {/* Same pill HuntFlow uses -- border, radius, shadow, focus ring -- so
           the two modes occupy one visual slot rather than reading as separate
           tools stacked on the page. */}

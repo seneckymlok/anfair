@@ -56,7 +56,7 @@ export function HuntFlow({
   const allAnswered = questions.every((q) => (answers[q.id]?.length ?? 0) > 0);
 
   return (
-    <div className="mt-8 w-full max-w-2xl text-left">
+    <div className="w-full text-left">
       {/* ── the ask ── */}
       <form
         onSubmit={(e) => {

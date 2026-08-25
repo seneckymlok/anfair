@@ -360,6 +360,11 @@ export default async function Home() {
   // both are settled leads, and lib/tiers draws the line the Lens defines.
   const bookLeads = [...results, ...thin];
   const hasLeads = bookLeads.length > 0;
+  // Nothing under the question yet: the panels below all render null, so the
+  // page is the question alone and it should sit in the middle of the frame
+  // rather than hang from a guessed percentage of the viewport.
+  const heroOnly =
+    !hasLeads && researching.length === 0 && huntRows.length === 0;
 
   return (
     <AppShell
@@ -370,15 +375,17 @@ export default async function Home() {
       signOut={signOut}
     >
       <div className="scroll-y h-full">
-        <div className="mx-auto w-full max-w-4xl px-6 pb-16">
-        {/* ── otázka ── */}
-        <section
-          className={`flex flex-col items-center text-center ${
-            hasLeads || researching.length > 0 ? "pt-16" : "pt-[18vh]"
+        <div
+          className={`mx-auto flex w-full max-w-4xl flex-col px-6 ${
+            heroOnly
+              ? "min-h-full justify-center pb-[12vh] pt-10"
+              : "pb-16 pt-14"
           }`}
         >
-          <h1 className="flex items-center gap-3 font-serif text-4xl leading-tight tracking-tight text-ink">
-            <Logo size={40} />
+        {/* ── otázka ── */}
+        <section className="flex flex-col items-center text-center">
+          <h1 className="flex items-center gap-3 font-serif text-[2.125rem] leading-none tracking-tight text-ink">
+            <Logo size={36} />
             Koho dnes hľadáme?
           </h1>
           <SearchToggle />

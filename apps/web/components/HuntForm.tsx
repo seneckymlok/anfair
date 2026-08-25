@@ -39,11 +39,11 @@ export function HuntForm() {
   }
 
   return (
-    <div className="w-full max-w-2xl">
+    <div className="w-full text-left">
       <HuntFlow onRun={run} running={pending} />
 
       {/* ── explicit targets ── */}
-      <div className="mt-3 px-1">
+      <div className="mt-3 px-5">
         <button
           type="button"
           onClick={() => setShowTargets(!showTargets)}
