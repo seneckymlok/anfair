@@ -1055,3 +1055,35 @@ export async function markWon(
   revalidatePath("/moje");
   return { ok: true, message: "🎉 Klient!" };
 }
+
+/** Remove a lead entirely.
+ *
+ * Needed because the pipeline now creates leads from phone calls, and a call
+ * that was a mistake, a test or a wrong number leaves a row that no status
+ * honestly describes. `lost` means somebody said no; `do_not_contact` means
+ * never approach them again. Neither is true of a lead that should not exist.
+ *
+ * Everything hanging off it goes with it -- events, jobs, drafts, folder
+ * membership -- by the cascades already declared on those tables. The company
+ * itself is untouched and returns to the calling queue, which is the point:
+ * a mistaken lead should not quietly retire a business from the pool.
+ *
+ * Who may delete what is the policy from 0040: a member can only remove a
+ * lead they hold or one nobody holds, and the owner can remove any. No second
+ * check here, so there is one rule rather than two that can drift.
+ */
+export async function deleteLead(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const leadId = String(formData.get("lead_id") ?? "");
+  const supabase = await supabaseServer();
+
+  const { error } = await supabase.from("leads").delete().eq("id", leadId);
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/moje");
+  revalidatePath("/kniha");
+  revalidatePath("/app");
+  return { ok: true, message: "Lead zmazaný." };
+}

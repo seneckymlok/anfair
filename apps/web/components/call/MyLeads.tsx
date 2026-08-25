@@ -9,7 +9,7 @@
  */
 
 import { startTransition, useActionState, useState } from "react";
-import { markWon, type ActionState } from "@/app/actions";
+import { deleteLead, markWon, type ActionState } from "@/app/actions";
 import { Confetti } from "@/components/call/Confetti";
 
 export type MyLead = {
@@ -30,6 +30,14 @@ const STATUS_LABEL: Record<string, string> = {
 
 export function MyLeads({ leads }: { leads: MyLead[] }) {
   const [celebrating, setCelebrating] = useState(false);
+  // Which lead is asking to be confirmed. Deleting takes everything with it
+  // and cannot be undone, so it costs two clicks -- but the second one is
+  // right there, not behind a modal that stops the rest of the page.
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [, removeAction, removing] = useActionState<ActionState | null, FormData>(
+    deleteLead,
+    null,
+  );
   const [, action, pending] = useActionState<ActionState | null, FormData>(
     async (prev, fd) => {
       const result = await markWon(prev, fd);
@@ -128,6 +136,36 @@ export function MyLeads({ leads }: { leads: MyLead[] }) {
                 🎉 Je to klient!
               </button>
             </form>
+
+            {confirming === lead.id ? (
+              <div className="mt-3 flex items-center justify-end gap-3 text-[12.5px]">
+                <span className="text-faint">Naozaj zmazať?</span>
+                <form
+                  action={(fd) => startTransition(() => removeAction(fd))}
+                >
+                  <input type="hidden" name="lead_id" value={lead.id} />
+                  <button
+                    disabled={removing}
+                    className="t text-danger hover:underline disabled:opacity-40"
+                  >
+                    Áno, zmazať
+                  </button>
+                </form>
+                <button
+                  onClick={() => setConfirming(null)}
+                  className="t text-faint hover:text-ink"
+                >
+                  Späť
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirming(lead.id)}
+                className="t mt-3 block w-full text-right text-[12.5px] text-faint hover:text-ink"
+              >
+                Zmazať
+              </button>
+            )}
           </div>
         ))}
       </div>
