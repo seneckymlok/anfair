@@ -58,7 +58,11 @@ export function LeadDetailDrawer({
           </button>
         </div>
         <div className="flex min-h-0 flex-1">
-          <LeadDetail lead={lead} currentUserId={currentUserId} onClose={onClose} />
+          <LeadDetail
+            lead={lead}
+            currentUserId={currentUserId}
+            onClose={onClose}
+          />
         </div>
       </div>
     </div>

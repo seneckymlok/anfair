@@ -50,7 +50,8 @@ export async function createOrganization(
   formData: FormData,
 ): Promise<ActionState> {
   const name = String(formData.get("name") ?? "").trim();
-  if (name.length < 2) return { ok: false, message: "Najprv zadajte názov agentúry." };
+  if (name.length < 2)
+    return { ok: false, message: "Najprv zadajte názov agentúry." };
 
   const supabase = await supabaseServer();
   const slug = slugify(name);
@@ -135,9 +136,15 @@ export async function runHunt(
   });
 
   if (status === 402)
-    return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
+    return {
+      ok: false,
+      message: "Došli vám kredity. Dobite si ich a pokračujte.",
+    };
   if (status === 503)
-    return { ok: false, message: "AI engine nie je nakonfigurovaný (chýba API kľúč)." };
+    return {
+      ok: false,
+      message: "AI engine nie je nakonfigurovaný (chýba API kľúč).",
+    };
   // The engine's 422s carry a human-readable reason (no matching companies,
   // no lens for the parsed persona, ...) — always relay it.
   if (status === 422 && typeof body?.detail?.message === "string")
@@ -180,12 +187,22 @@ export async function draftLead(
   });
 
   if (status === 402)
-    return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
+    return {
+      ok: false,
+      message: "Došli vám kredity. Dobite si ich a pokračujte.",
+    };
   if (status === 503)
-    return { ok: false, message: "AI engine nie je nakonfigurovaný (chýba API kľúč)." };
+    return {
+      ok: false,
+      message: "AI engine nie je nakonfigurovaný (chýba API kľúč).",
+    };
   // 202: the letter is queued, the worker writes it, the page polls it in.
   if (status !== 202 && status !== 200)
-    return { ok: false, message: `Návrh listu zlyhal (${status}).`, detail: body };
+    return {
+      ok: false,
+      message: `Návrh listu zlyhal (${status}).`,
+      detail: body,
+    };
 
   revalidatePath("/app");
   revalidateShell();
@@ -223,7 +240,10 @@ export async function updateLeadStatus(
     .maybeSingle();
   if (!lead) return { ok: false, message: "Lead sa nenašiel." };
   if (!LEAD_TRANSITIONS[lead.status]?.includes(toStatus))
-    return { ok: false, message: `Presun ${lead.status} → ${toStatus} nie je možný.` };
+    return {
+      ok: false,
+      message: `Presun ${lead.status} → ${toStatus} nie je možný.`,
+    };
 
   const { error } = await supabase
     .from("leads")
@@ -344,7 +364,8 @@ export async function proposeTargets(
   if (fresh.length === 0)
     return {
       ok: false,
-      message: "V registri zatiaľ nie je nič nové. Databáza sa priebežne rozširuje.",
+      message:
+        "V registri zatiaľ nie je nič nové. Databáza sa priebežne rozširuje.",
     };
 
   return {
@@ -386,11 +407,18 @@ export async function createWatch(
   if (status === 402)
     return { ok: false, message: "Nedostatok kreditov na vytvorenie stráže." };
   if (status === 503)
-    return { ok: false, message: "Motor zatiaľ nemá nastavený jazykový model." };
+    return {
+      ok: false,
+      message: "Motor zatiaľ nemá nastavený jazykový model.",
+    };
   if (status === 422 && typeof body?.detail?.message === "string")
     return { ok: false, message: body.detail.message };
   if (status !== 201)
-    return { ok: false, message: `Stráž sa nepodarilo vytvoriť (${status}).`, detail: body };
+    return {
+      ok: false,
+      message: `Stráž sa nepodarilo vytvoriť (${status}).`,
+      detail: body,
+    };
 
   revalidatePath("/app");
   return {
@@ -434,7 +462,10 @@ export async function deleteWatch(
   if (error) return { ok: false, message: error.message };
 
   revalidatePath("/app");
-  return { ok: true, message: "Stráž zmazaná. Leady, ktoré priniesla, zostávajú." };
+  return {
+    ok: true,
+    message: "Stráž zmazaná. Leady, ktoré priniesla, zostávajú.",
+  };
 }
 
 /** The pinned note: overwritable by design. The durable record of what was
@@ -456,7 +487,10 @@ export async function savePinnedNote(
   if (error) return { ok: false, message: error.message };
 
   revalidatePath("/kniha");
-  return { ok: true, message: note ? "Poznámka pripnutá." : "Poznámka odopnutá." };
+  return {
+    ok: true,
+    message: note ? "Poznámka pripnutá." : "Poznámka odopnutá.",
+  };
 }
 
 /** A note with no status change — "called, they said try again in a month" is
@@ -599,19 +633,45 @@ export async function createFolder(
     .limit(1)
     .maybeSingle();
 
-  const { error } = await supabase.from("lead_folders").insert({
-    org_id: membership.org_id,
-    name,
-    position: (last?.position ?? -1) + 1,
-  });
+  const { data: created, error } = await supabase
+    .from("lead_folders")
+    .insert({
+      org_id: membership.org_id,
+      name,
+      position: (last?.position ?? -1) + 1,
+    })
+    .select("id")
+    .single();
   if (error) {
     if (/duplicate key|unique/i.test(error.message))
-      return { ok: false, message: `Priečinok „${name}" už existuje.` };
+      return { ok: false, message: `Priečinok „${name}“ už existuje.` };
     return { ok: false, message: error.message };
   }
 
+  // Created *with* companies, when it was made by dropping some onto empty
+  // space. Both writes happen here so a drop cannot leave an empty folder
+  // behind by getting through the first and not the second.
+  const ids = String(formData.get("lead_ids") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (ids.length) {
+    const { error: fileError } = await supabase
+      .from("lead_folder_items")
+      .upsert(
+        ids.map((lead_id) => ({ folder_id: created.id, lead_id })),
+        { onConflict: "folder_id,lead_id", ignoreDuplicates: true },
+      );
+    if (fileError) return { ok: false, message: fileError.message };
+  }
+
   revalidatePath("/kniha");
-  return { ok: true, message: `Priečinok „${name}" vytvorený.` };
+  return {
+    ok: true,
+    message: ids.length
+      ? `Priečinok „${name}“ vytvorený s ${ids.length} firmami.`
+      : `Priečinok „${name}“ vytvorený.`,
+  };
 }
 
 export async function renameFolder(
@@ -629,7 +689,7 @@ export async function renameFolder(
     .eq("id", id);
   if (error) {
     if (/duplicate key|unique/i.test(error.message))
-      return { ok: false, message: `Priečinok „${name}" už existuje.` };
+      return { ok: false, message: `Priečinok „${name}“ už existuje.` };
     return { ok: false, message: error.message };
   }
   revalidatePath("/kniha");
@@ -651,6 +711,42 @@ export async function deleteFolder(
   return { ok: true, message: "Priečinok zmazaný. Firmy v ňom zostávajú." };
 }
 
+/** Defer a folder, or wake it now.
+ *
+ * The whole point of a wake date is that filing stops meaning "hidden
+ * forever": on the day, the companies inside count as unfiled again and come
+ * back to Nezaradené on their own. Nothing here moves or removes a row --
+ * waking is derived on read (see 0051), so clearing the date puts the folder
+ * straight back to sleep with its contents intact.
+ *
+ * A past date is accepted rather than rejected: "wake it on a day that has
+ * gone" is a perfectly clear way to say "wake it now", and refusing it would
+ * be pedantry about a field whose only job is a comparison.
+ */
+export async function setFolderWake(
+  _prev: ActionState | null,
+  formData: FormData,
+): Promise<ActionState> {
+  const folderId = String(formData.get("folder_id") ?? "");
+  const raw = String(formData.get("wakes_at") ?? "").trim();
+  if (!folderId) return { ok: false, message: "Priečinok sa nenašiel." };
+  if (raw && !/^\d{4}-\d{2}-\d{2}$/.test(raw))
+    return { ok: false, message: "Neplatný dátum." };
+
+  const supabase = await supabaseServer();
+  const { error } = await supabase
+    .from("lead_folders")
+    .update({ wakes_at: raw || null })
+    .eq("id", folderId);
+  if (error) return { ok: false, message: error.message };
+
+  revalidatePath("/kniha");
+  return {
+    ok: true,
+    message: raw ? "Priečinok je odložený." : "Odloženie zrušené.",
+  };
+}
+
 export async function addLeadsToFolder(
   _prev: ActionState | null,
   formData: FormData,
@@ -666,18 +762,17 @@ export async function addLeadsToFolder(
   const supabase = await supabaseServer();
   // Idempotent: dropping the same companies onto a folder twice is a natural
   // thing to do and must not be an error.
-  const { error } = await supabase
-    .from("lead_folder_items")
-    .upsert(
-      ids.map((lead_id) => ({ folder_id: folderId, lead_id })),
-      { onConflict: "folder_id,lead_id", ignoreDuplicates: true },
-    );
+  const { error } = await supabase.from("lead_folder_items").upsert(
+    ids.map((lead_id) => ({ folder_id: folderId, lead_id })),
+    { onConflict: "folder_id,lead_id", ignoreDuplicates: true },
+  );
   if (error) return { ok: false, message: error.message };
 
   revalidatePath("/kniha");
   return {
     ok: true,
-    message: ids.length === 1 ? "Pridané do priečinka." : `Pridaných ${ids.length}.`,
+    message:
+      ids.length === 1 ? "Pridané do priečinka." : `Pridaných ${ids.length}.`,
   };
 }
 
@@ -752,9 +847,15 @@ export async function clarifyHunt(
   });
 
   if (status === 402)
-    return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
+    return {
+      ok: false,
+      message: "Došli vám kredity. Dobite si ich a pokračujte.",
+    };
   if (status === 503)
-    return { ok: false, message: "AI engine nie je nakonfigurovaný (chýba API kľúč)." };
+    return {
+      ok: false,
+      message: "AI engine nie je nakonfigurovaný (chýba API kľúč).",
+    };
   if (status === 422 && typeof body?.detail?.message === "string")
     return { ok: false, message: body.detail.message };
   if (status !== 200)
@@ -914,9 +1015,13 @@ export async function suggestCallBullets(
     },
   );
   if (status === 402)
-    return { ok: false, message: "Došli vám kredity. Dobite si ich a pokračujte." };
+    return {
+      ok: false,
+      message: "Došli vám kredity. Dobite si ich a pokračujte.",
+    };
   if (status === 404) return { ok: false, message: "Firma sa nenašla." };
-  if (status !== 200) return { ok: false, message: `Chyba enginu (${status}).` };
+  if (status !== 200)
+    return { ok: false, message: `Chyba enginu (${status}).` };
   // Charged, so the rail's pill is now behind by three credits.
   revalidateShell();
   return {
@@ -938,7 +1043,9 @@ export async function companyDossier(companyId: string) {
   return data as unknown;
 }
 
-async function currentOrg(supabase: Awaited<ReturnType<typeof supabaseServer>>) {
+async function currentOrg(
+  supabase: Awaited<ReturnType<typeof supabaseServer>>,
+) {
   const { data } = await supabase
     .from("organization_members")
     .select("org_id")
@@ -954,7 +1061,9 @@ async function currentOrg(supabase: Awaited<ReturnType<typeof supabaseServer>>) 
  * and a shared pool where both ring the same business on the same morning is
  * the specific embarrassment this design exists to avoid. See migration 0042.
  */
-export async function nextCall(division?: string | null): Promise<CallCard | null> {
+export async function nextCall(
+  division?: string | null,
+): Promise<CallCard | null> {
   const supabase = await supabaseServer();
   const org = await currentOrg(supabase);
   if (!org) return null;

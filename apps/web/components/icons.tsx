@@ -8,7 +8,11 @@
 
 type IconProps = { className?: string; size?: number };
 
-function Svg({ size = 16, className, children }: IconProps & { children: React.ReactNode }) {
+function Svg({
+  size = 16,
+  className,
+  children,
+}: IconProps & { children: React.ReactNode }) {
   return (
     <svg
       width={size}
@@ -100,6 +104,15 @@ export const IconClose = (p: IconProps) => (
 export const IconBolt = (p: IconProps) => (
   <Svg {...p}>
     <path d="M13 3 5 14h5l-1 7 8-11h-5l1-7Z" />
+  </Svg>
+);
+
+/** A clock, for deferring a folder until a date. Hands at 10-past rather than
+ * noon: two overlapping strokes read as one line at 12px. */
+export const IconClock = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3.5 2" />
   </Svg>
 );
 

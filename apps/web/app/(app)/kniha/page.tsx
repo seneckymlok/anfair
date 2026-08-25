@@ -45,7 +45,7 @@ export default async function LibraryPage() {
       .limit(2000),
     supabase
       .from("lead_folders")
-      .select("id, name")
+      .select("id, name, wakes_at")
       .eq("org_id", orgId)
       .order("position"),
     supabase
@@ -126,11 +126,22 @@ export default async function LibraryPage() {
     (folderMembership[leadId] ??= []).push(folderId);
     counts[folderId] = (counts[folderId] ?? 0) + 1;
   }
-  const folders = (folderRows ?? []).map((f) => ({
-    id: f.id as string,
-    name: f.name as string,
-    count: counts[f.id as string] ?? 0,
-  }));
+  // Waking is decided here, not in the browser. A folder is awake once its
+  // wakes_at has arrived, and "has arrived" needs today's date -- which a
+  // client component cannot read during render without lying to hydration or
+  // reaching for an impure Date.now(). The server has a date and one answer,
+  // so it sends the answer.
+  const today = new Date().toISOString().slice(0, 10);
+  const folders = (folderRows ?? []).map((f) => {
+    const wakesAt = (f.wakes_at as string | null) ?? null;
+    return {
+      id: f.id as string,
+      name: f.name as string,
+      count: counts[f.id as string] ?? 0,
+      wakesAt,
+      woken: wakesAt != null && wakesAt <= today,
+    };
+  });
 
   const watches: WatchCard[] = (watchRows ?? []).map((w) => ({
     id: w.id as string,

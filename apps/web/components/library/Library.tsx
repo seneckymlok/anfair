@@ -21,6 +21,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useOptimistic,
   useRef,
   useState,
 } from "react";
@@ -35,13 +36,24 @@ import {
 } from "@/components/icons";
 import { Checkbox } from "@/components/library/Checkbox";
 import {
-  FolderRail,
+  LibraryRail,
   type Folder,
   type FolderEntry,
-} from "@/components/library/FolderRail";
+  type SystemView,
+} from "@/components/library/LibraryRail";
 import { SORT_LABELS, sortLeads, type SortKey } from "@/lib/sort";
-import { TODO_LABELS, compareTodo, todoReason, type TodoReason } from "@/lib/queue";
-import { addLeadsToFolder, type ActionState } from "@/app/actions";
+import {
+  TODO_LABELS,
+  compareTodo,
+  todoReason,
+  type TodoReason,
+} from "@/lib/queue";
+import {
+  addLeadsToFolder,
+  createFolder,
+  removeLeadsFromFolder,
+  type ActionState,
+} from "@/app/actions";
 import { LeadDetail } from "@/components/library/LeadDetail";
 import { BulkBar } from "@/components/library/BulkBar";
 
@@ -55,10 +67,17 @@ export type LibraryLead = {
   created_at: string;
   updated_at: string;
   company: {
-    id: string; name: string; ico: string; country: string;
-    website_url: string | null; website_verification: string | null;
+    id: string;
+    name: string;
+    ico: string;
+    country: string;
+    website_url: string | null;
+    website_verification: string | null;
   } | null;
-  lens: { priority_threshold: number; signal_weights: Record<string, number> } | null;
+  lens: {
+    priority_threshold: number;
+    signal_weights: Record<string, number>;
+  } | null;
   hasDraft: boolean;
   hasContact: boolean;
   /** Who is working this lead; null means unclaimed and free to take. */
@@ -68,11 +87,19 @@ export type LibraryLead = {
 /** Pipeline order, not alphabetical: the rail should read like the journey a
  * company actually takes. */
 const STATUS_ORDER = [
-  "new", "queued", "needs_manual_review", "contacted",
-  "replied", "interested", "won", "lost", "do_not_contact",
+  "new",
+  "queued",
+  "needs_manual_review",
+  "contacted",
+  "replied",
+  "interested",
+  "won",
+  "lost",
+  "do_not_contact",
 ];
 
 type Filter =
+  | { kind: "inbox" }
   | { kind: "all" }
   | { kind: "todo" }
   | { kind: "status"; value: string }
@@ -115,7 +142,9 @@ export function Library({
   // every click a navigation.
   const initialStatus = params.get("stav");
   const [filter, setFilter] = useState<Filter>(
-    initialStatus ? { kind: "status", value: initialStatus } : { kind: "all" },
+    initialStatus
+      ? { kind: "status", value: initialStatus }
+      : { kind: "inbox" },
   );
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("score");
@@ -126,6 +155,64 @@ export function Library({
   const filterRef = useRef<HTMLDivElement>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
+
+  /** Folder membership, with the drop you just made already applied.
+   *
+   * Filing is what removes a company from Nezaradené, so the row has to leave
+   * the list the instant it is dropped. Waiting for the server would mean
+   * waiting for addLeadsToFolder to revalidate /kniha, which re-runs the whole
+   * page query -- two thousand leads with three joins, the contacts, the
+   * folders -- before anything on screen moves. That is a long time to watch a
+   * row sit still after you dropped it, and it reads as a drag that failed.
+   *
+   * useOptimistic rather than a copy in useState: it is tied to the action's
+   * own transition, so it reverts by itself if the write fails instead of
+   * leaving the list disagreeing with the database until a refresh.
+   */
+  type MembershipPatch = {
+    folderId: string;
+    leadIds: string[];
+    remove?: boolean;
+  };
+  const [membership, patchMembership] = useOptimistic(
+    folderMembership,
+    (state: Record<string, string[]>, patch: MembershipPatch) => {
+      const next = { ...state };
+      for (const leadId of patch.leadIds) {
+        const current = next[leadId] ?? [];
+        next[leadId] = patch.remove
+          ? current.filter((f) => f !== patch.folderId)
+          : current.includes(patch.folderId)
+            ? current
+            : [...current, patch.folderId];
+      }
+      return next;
+    },
+  );
+  const fileOptimistically = (p: { folderId: string; leadIds: string[] }) =>
+    patchMembership(p);
+  const unfileOptimistically = (p: { folderId: string; leadIds: string[] }) =>
+    patchMembership({ ...p, remove: true });
+
+  /** Which folders are currently holding their contents out of the way.
+   *
+   * A folder that has woken -- its date arrived -- stops counting as filing,
+   * so its companies come back to Nezaradené on their own without a job
+   * having to move a single row. Membership itself is untouched; they are
+   * still listed under the folder, and the folder says it is awake. */
+  const sleeping = useMemo(
+    () => new Set(folders.filter((f) => !f.woken).map((f) => f.id)),
+    [folders],
+  );
+  const isFiled = useCallback(
+    (leadId: string) =>
+      (membership[leadId] ?? []).some((id) => sleeping.has(id)),
+    [membership, sleeping],
+  );
+  const inboxCount = useMemo(
+    () => leads.reduce((n, l) => n + (isFiled(l.id) ? 0 : 1), 0),
+    [leads, isFiled],
+  );
 
   // Reasons are computed once for the whole book: the rail needs the count
   // before anything is filtered, and the list needs the label per row.
@@ -156,12 +243,20 @@ export function Library({
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const rows = leads.filter((lead) => {
+      // Nezaradené is the default view and the reason filing feels like
+      // progress: a company put away leaves it, and the count can reach zero.
+      // Nothing is hidden by it -- Všetky is one row up in the rail, and
+      // search reaches past whatever view is on, so a company filed months ago
+      // is still findable by name.
+      if (filter.kind === "inbox" && isFiled(lead.id)) return false;
       if (filter.kind === "todo" && !todos.has(lead.id)) return false;
-      if (filter.kind === "status" && lead.status !== filter.value) return false;
-      if (filter.kind === "signal" && !lead.signals?.[filter.value]) return false;
+      if (filter.kind === "status" && lead.status !== filter.value)
+        return false;
+      if (filter.kind === "signal" && !lead.signals?.[filter.value])
+        return false;
       if (
         filter.kind === "folder" &&
-        !(folderMembership[lead.id] ?? []).includes(filter.value)
+        !(membership[lead.id] ?? []).includes(filter.value)
       )
         return false;
       if (!needle) return true;
@@ -184,7 +279,27 @@ export function Library({
       );
     }
     return sortLeads(rows, sort);
-  }, [leads, filter, query, todos, sort, folderMembership]);
+  }, [leads, filter, query, todos, sort, membership, isFiled]);
+
+  /** How many companies the current search matches with no view applied.
+   *
+   * Only computed when the current view came up empty, which is the one moment
+   * it is worth anything: it is the difference between "there is no such
+   * company" and "there is, just not in here". */
+  const elsewhere = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return 0;
+    return leads.reduce(
+      (n, lead) =>
+        n +
+        (lead.company?.name.toLowerCase().includes(needle) ||
+        lead.company?.ico.includes(needle) ||
+        (lead.notes ?? "").toLowerCase().includes(needle)
+          ? 1
+          : 0),
+      0,
+    );
+  }, [leads, query]);
 
   // Resolved against the whole book, not the filtered view: a company opened
   // from inside an expanded folder — or from a pasted ?lead= link — is often
@@ -213,7 +328,7 @@ export function Library({
   const folderEntries = useMemo(() => {
     const byId = new Map(leads.map((l) => [l.id, l]));
     const out = new Map<string, FolderEntry[]>();
-    for (const [leadId, folderIds] of Object.entries(folderMembership)) {
+    for (const [leadId, folderIds] of Object.entries(membership)) {
       const lead = byId.get(leadId);
       if (!lead) continue;
       for (const fid of folderIds) {
@@ -227,9 +342,10 @@ export function Library({
     }
     for (const list of out.values()) list.sort((a, b) => b.score - a.score);
     return out;
-  }, [leads, folderMembership]);
+  }, [leads, membership]);
 
-  const allPicked = visible.length > 0 && visible.every((l) => picked.has(l.id));
+  const allPicked =
+    visible.length > 0 && visible.every((l) => picked.has(l.id));
 
   function toggleAll() {
     setPicked(allPicked ? new Set() : new Set(visible.map((l) => l.id)));
@@ -241,18 +357,73 @@ export function Library({
     return picked.has(id) ? [...picked] : [id];
   }
 
-  const [pendingDrop, dropAction] = useActionState<ActionState | null, FormData>(
+  const [, dropAction] = useActionState<ActionState | null, FormData>(
     addLeadsToFolder,
     null,
   );
+  const [, undoAction] = useActionState<ActionState | null, FormData>(
+    removeLeadsFromFolder,
+    null,
+  );
+  const [, newFolderAction] = useActionState<ActionState | null, FormData>(
+    createFolder,
+    null,
+  );
+
+  /** What the last drop did, so it can be undone and so it can be seen.
+   *
+   * Filing now removes a row from the list you are looking at, and a row that
+   * silently vanishes reads as a bug rather than as an action. This is the
+   * receipt: it says where the companies went and offers the way back. */
+  const [lastDrop, setLastDrop] = useState<{
+    folderId: string;
+    folderName: string;
+    leadIds: string[];
+  } | null>(null);
 
   function dropIntoFolder(folderId: string, leadIds: string[]) {
     const fd = new FormData();
     fd.set("folder_id", folderId);
     fd.set("lead_ids", leadIds.join(","));
-    // startTransition is required: a useActionState dispatch called outside one
-    // leaves isPending stuck and React logs it as an error.
-    startTransition(() => dropAction(fd));
+    // startTransition is required twice over: a useActionState dispatch called
+    // outside one leaves isPending stuck, and an optimistic update outside one
+    // has no transition to be tied to and would never be reverted.
+    startTransition(() => {
+      fileOptimistically({ folderId, leadIds });
+      dropAction(fd);
+    });
+    setPicked(new Set());
+    setLastDrop({
+      folderId,
+      folderName: folders.find((f) => f.id === folderId)?.name ?? "priečinka",
+      leadIds,
+    });
+  }
+
+  function undoLastDrop() {
+    if (!lastDrop) return;
+    const fd = new FormData();
+    fd.set("folder_id", lastDrop.folderId);
+    fd.set("lead_ids", lastDrop.leadIds.join(","));
+    startTransition(() => {
+      unfileOptimistically(lastDrop);
+      undoAction(fd);
+    });
+    setLastDrop(null);
+  }
+
+  /** Dropping onto empty space makes the folder and files into it in one go.
+   * createFolder takes the ids and writes both tables, so a half-made folder
+   * cannot be left behind by a drop that got through the first write and not
+   * the second. window.prompt for the name is deliberately plain: a dialog of
+   * our own for one text field, mid-drag, is furniture. */
+  function dropIntoNewFolder(leadIds: string[]) {
+    const name = window.prompt("Názov nového priečinka");
+    if (!name?.trim()) return;
+    const fd = new FormData();
+    fd.set("name", name.trim());
+    fd.set("lead_ids", leadIds.join(","));
+    startTransition(() => newFolderAction(fd));
     setPicked(new Set());
   }
 
@@ -295,7 +466,8 @@ export function Library({
         e.preventDefault();
         if (visible.length === 0) return;
         const step = e.key === "j" ? 1 : -1;
-        const base = selectedIndex === -1 ? (step === 1 ? -1 : 0) : selectedIndex;
+        const base =
+          selectedIndex === -1 ? (step === 1 ? -1 : 0) : selectedIndex;
         const next = Math.min(Math.max(base + step, 0), visible.length - 1);
         select(visible[next].id);
         return;
@@ -327,9 +499,32 @@ export function Library({
       ?.scrollIntoView({ block: "nearest" });
   }, [selectedId]);
 
-  const railItems: { label: string; count: number; f: Filter; accent?: boolean }[] = [
-    { label: "Všetky", count: leads.length, f: { kind: "all" } },
-    { label: "Treba konať", count: todos.size, f: { kind: "todo" }, accent: true },
+  /** The three views that are not folders, in the order the day goes: what has
+   * not been dealt with, what is owed an action, and then everything, which is
+   * a reference rather than a workload. */
+  const views: SystemView[] = [
+    {
+      key: "inbox",
+      label: "Nezaradené",
+      count: inboxCount,
+      active: filter.kind === "inbox",
+      onPick: () => setFilter({ kind: "inbox" }),
+    },
+    {
+      key: "todo",
+      label: "Treba konať",
+      count: todos.size,
+      accent: true,
+      active: filter.kind === "todo",
+      onPick: () => setFilter({ kind: "todo" }),
+    },
+    {
+      key: "all",
+      label: "Všetky",
+      count: leads.length,
+      active: filter.kind === "all",
+      onPick: () => setFilter({ kind: "all" }),
+    },
   ];
 
   return (
@@ -371,26 +566,11 @@ export function Library({
         </div>
 
         {/* ── toolbar ──
-            Two primary views as a segmented control, everything else behind one
-            popover. Eight chips wrapping across four rows gave every filter the
-            same weight as the view you actually live in, and read as clutter. */}
+            Only sort and filter now. Which set of companies you are looking at
+            is one question and it is answered once, in the rail below; asking
+            it again here as a segmented control meant two navigations side by
+            side that could disagree about what was selected. */}
         <div className="flex items-center gap-1.5 border-b border-edge px-3 py-2">
-          <div className="flex rounded-lg bg-surface p-0.5">
-            <SegButton
-              label="Všetky"
-              count={leads.length}
-              active={filter.kind === "all"}
-              onClick={() => setFilter({ kind: "all" })}
-            />
-            <SegButton
-              label="Treba konať"
-              count={todos.size}
-              accent
-              active={filter.kind === "todo"}
-              onClick={() => setFilter({ kind: "todo" })}
-            />
-          </div>
-
           <div className="relative ml-auto" ref={sortRef}>
             <button
               onClick={() => setSortOpen(!sortOpen)}
@@ -426,7 +606,7 @@ export function Library({
                 ))}
                 {filter.kind === "todo" && (
                   <p className="border-t border-edge px-3 py-2 text-[11.5px] leading-snug text-muted">
-                    „Treba konať" má vlastné poradie — najviac zmarenej práce
+                    „Treba konať“ má vlastné poradie — najviac zmarenej práce
                     najskôr.
                   </p>
                 )}
@@ -447,9 +627,9 @@ export function Library({
             >
               <IconFilter size={14} />
               {filter.kind === "status"
-                ? STATUS_LABELS[filter.value] ?? filter.value
+                ? (STATUS_LABELS[filter.value] ?? filter.value)
                 : filter.kind === "signal"
-                  ? SIGNAL_LABELS[filter.value] ?? filter.value
+                  ? (SIGNAL_LABELS[filter.value] ?? filter.value)
                   : "Filter"}
             </button>
 
@@ -485,7 +665,9 @@ export function Library({
                           key={k}
                           label={SIGNAL_LABELS[k] ?? k}
                           count={n}
-                          checked={filter.kind === "signal" && filter.value === k}
+                          checked={
+                            filter.kind === "signal" && filter.value === k
+                          }
                           onClick={() => {
                             setFilter(
                               filter.kind === "signal" && filter.value === k
@@ -503,14 +685,18 @@ export function Library({
           </div>
         </div>
 
-        <FolderRail
+        <LibraryRail
+          views={views}
           folders={folders}
           activeId={filter.kind === "folder" ? filter.value : null}
           entriesFor={(id) => folderEntries.get(id) ?? []}
           selectedLeadId={selectedId}
-          onPick={(id) => setFilter(id ? { kind: "folder", value: id } : { kind: "all" })}
+          onPick={(id) =>
+            setFilter(id ? { kind: "folder", value: id } : { kind: "inbox" })
+          }
           onSelectLead={select}
           onDropLeads={dropIntoFolder}
+          onDropNewFolder={dropIntoNewFolder}
         />
 
         {/* Where you are, how many, and one way to take all of it. Without this
@@ -519,17 +705,19 @@ export function Library({
           <Checkbox
             checked={allPicked}
             onChange={toggleAll}
-            label={allPicked ? "Zrušiť výber všetkých" : "Vybrať všetky zobrazené"}
+            label={
+              allPicked ? "Zrušiť výber všetkých" : "Vybrať všetky zobrazené"
+            }
           />
           <span className="text-[11.5px] text-muted">
             {picked.size > 0
               ? `${picked.size} vybraných`
               : `${visible.length} ${visible.length === 1 ? "firma" : "firiem"}`}
           </span>
-          {(filter.kind !== "all" || query) && (
+          {(filter.kind !== "inbox" || query) && (
             <button
               onClick={() => {
-                setFilter({ kind: "all" });
+                setFilter({ kind: "inbox" });
                 setQuery("");
               }}
               className="t ml-auto text-[11.5px] text-muted hover:text-ink"
@@ -547,7 +735,39 @@ export function Library({
         >
           {visible.length === 0 && (
             <li className="px-4 py-12 text-center text-[13px] text-muted">
-              Nič nevyhovuje.
+              {/* Three different nothings, and only one of them is a dead end.
+                  A search that found nothing here has almost certainly found
+                  something one view up -- the whole reason people distrust
+                  filing is the fear that it swallows things -- so the way out
+                  is offered rather than left to be guessed at. */}
+              {query && elsewhere > 0 ? (
+                <>
+                  Nič nevyhovuje v tomto pohľade.{" "}
+                  <button
+                    onClick={() => setFilter({ kind: "all" })}
+                    className="t text-lime-strong hover:text-lime"
+                  >
+                    Hľadať vo všetkých ({elsewhere}) →
+                  </button>
+                </>
+              ) : filter.kind === "inbox" && !query ? (
+                <>
+                  Všetko zaradené.
+                  {todos.size > 0 && (
+                    <>
+                      {" "}
+                      <button
+                        onClick={() => setFilter({ kind: "todo" })}
+                        className="t text-lime-strong hover:text-lime"
+                      >
+                        {todos.size} firiem čaká na akciu →
+                      </button>
+                    </>
+                  )}
+                </>
+              ) : (
+                "Nič nevyhovuje."
+              )}
             </li>
           )}
           {visible.map((lead) => (
@@ -572,6 +792,10 @@ export function Library({
             lead={selected}
             todo={todos.get(selected.id)}
             currentUserId={currentUserId}
+            folders={(membership[selected.id] ?? []).flatMap((id) => {
+              const f = folders.find((x) => x.id === id);
+              return f ? [{ id: f.id, name: f.name, woken: f.woken }] : [];
+            })}
             onClose={() => select(null)}
           />
         ) : (
@@ -586,42 +810,65 @@ export function Library({
           onDone={() => setPicked(new Set())}
         />
       )}
+
+      {/* The receipt for a drop. Filing now takes rows out of the list you are
+          looking at, and a row that vanishes without a word reads as a bug --
+          this says where they went and offers the way back. Below the bulk bar
+          in the stack, since the two can be on screen at once. */}
+      {lastDrop && picked.size === 0 && (
+        <DropReceipt
+          n={lastDrop.leadIds.length}
+          folderName={lastDrop.folderName}
+          onUndo={undoLastDrop}
+          onDismiss={() => setLastDrop(null)}
+        />
+      )}
     </div>
   );
 }
 
-function SegButton({
-  label,
-  count,
-  active,
-  accent,
-  onClick,
+/** What just happened to the rows that left the list.
+ *
+ * Times out on its own, because an undo nobody takes should not become
+ * furniture -- but only after long enough to read it and reach it. */
+function DropReceipt({
+  n,
+  folderName,
+  onUndo,
+  onDismiss,
 }: {
-  label: string;
-  count: number;
-  active: boolean;
-  accent?: boolean;
-  onClick: () => void;
+  n: number;
+  folderName: string;
+  onUndo: () => void;
+  onDismiss: () => void;
 }) {
+  useEffect(() => {
+    const t = setTimeout(onDismiss, 7000);
+    return () => clearTimeout(t);
+  }, [onDismiss]);
+
   return (
-    <button
-      onClick={onClick}
-      aria-pressed={active}
-      className={`t rounded-[6px] px-2.5 py-1 text-[12.5px] ${
-        active
-          ? "bg-surface-2 font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.4)]"
-          : "text-muted hover:text-ink"
-      }`}
+    <div
+      role="status"
+      className="rise fixed bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-edge-2 bg-surface-2 py-2 pl-4 pr-2.5 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.8)]"
     >
-      {label}
-      <span
-        className={`ml-1.5 tabular-nums ${
-          accent && count > 0 && !active ? "text-lime-strong" : "opacity-70"
-        }`}
-      >
-        {count}
+      <span className="text-[12.5px] text-ink">
+        {n === 1 ? "1 firma" : `${n} firiem`} do „{folderName}“
       </span>
-    </button>
+      <button
+        onClick={onUndo}
+        className="t rounded-full border border-edge px-2.5 py-1 text-[12px] text-muted hover:border-edge-2 hover:text-ink"
+      >
+        Vrátiť späť
+      </button>
+      <button
+        onClick={onDismiss}
+        aria-label="Zavrieť"
+        className="t rounded-full p-1 text-muted hover:text-ink"
+      >
+        <IconClose size={14} />
+      </button>
+    </div>
   );
 }
 
@@ -664,7 +911,9 @@ function FilterRow({
         {checked && <IconCheck size={14} />}
       </span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="shrink-0 tabular-nums text-[12px] text-muted">{count}</span>
+      <span className="shrink-0 tabular-nums text-[12px] text-muted">
+        {count}
+      </span>
     </button>
   );
 }
@@ -713,7 +962,9 @@ function LeadListRow({
           onChange={onToggle}
           label={`Vybrať ${lead.company?.name ?? "firmu"}`}
           className={
-            checked ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+            checked
+              ? ""
+              : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
           }
         />
         <button

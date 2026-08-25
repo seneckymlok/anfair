@@ -11,7 +11,7 @@
 
 import { useActionState, useEffect } from "react";
 import { bulkUpdateStatus, type ActionState } from "@/app/actions";
-import { AddToFolderMenu, type Folder } from "@/components/library/FolderRail";
+import { AddToFolderMenu, type Folder } from "@/components/library/LibraryRail";
 import { IconClose } from "@/components/icons";
 
 const BULK_TARGETS = [

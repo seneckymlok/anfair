@@ -83,18 +83,28 @@ export function LeadDetail({
   lead,
   todo,
   currentUserId,
+  folders = [],
   onClose,
 }: {
   lead: LibraryLead;
   todo?: TodoReason;
   currentUserId: string;
+  /** The folders this company is filed in, with whether each is still holding
+   * it out of the way. Now that filing removes a row from Nezaradené, "where
+   * did this go" has to be answerable from the company itself -- otherwise the
+   * only way to find out is to open every folder in turn.
+   *
+   * Optional because Moje opens this same panel in a drawer, and filing is not
+   * a thing that screen does -- it works the leads one person has taken, and
+   * the library's grouping is not part of that job. */
+  folders?: { id: string; name: string; woken: boolean }[];
   onClose: () => void;
 }) {
   const [dossier, setDossier] = useState<Dossier | null>(null);
-  const [, statusAction, movingStatus] = useActionState<ActionState | null, FormData>(
-    updateLeadStatus,
-    null,
-  );
+  const [, statusAction, movingStatus] = useActionState<
+    ActionState | null,
+    FormData
+  >(updateLeadStatus, null);
   const steps = NEXT[lead.status] ?? [];
   const mine = lead.assigned_to === currentUserId;
   const takenByOther = Boolean(lead.assigned_to) && !mine;
@@ -157,7 +167,9 @@ export function LeadDetail({
       const el = e.target as HTMLElement | null;
       if (
         el &&
-        (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)
+        (el.tagName === "INPUT" ||
+          el.tagName === "TEXTAREA" ||
+          el.isContentEditable)
       )
         return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -204,7 +216,9 @@ export function LeadDetail({
               <span aria-hidden>·</span>
               <span>{STATUS_LABELS[lead.status] ?? lead.status}</span>
               <span aria-hidden>·</span>
-              <span className={lead.priority_flag ? "text-lime-strong" : undefined}>
+              <span
+                className={lead.priority_flag ? "text-lime-strong" : undefined}
+              >
                 {lead.priority_score}
                 {max != null && `/${max}`}
               </span>
@@ -222,6 +236,28 @@ export function LeadDetail({
                 </>
               )}
             </p>
+            {/* Where this company has been filed. Deliberately above the
+                signals: the signals are the engine's opinion, and this is
+                yours -- and it is the line that explains why the company is
+                not in Nezaradené. */}
+            {folders.length > 0 && (
+              <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
+                <span className="text-faint">v priečinku</span>
+                {folders.map((f) => (
+                  <span
+                    key={f.id}
+                    className={`rounded-full px-2 py-0.5 ${
+                      f.woken
+                        ? "bg-lime/15 text-lime-strong"
+                        : "border border-edge text-muted"
+                    }`}
+                  >
+                    {f.name}
+                    {f.woken && " · prebudené"}
+                  </span>
+                ))}
+              </p>
+            )}
             {/* Which signals actually fired. The score alone is a number to
                 trust on faith; these are the reasons behind it, and they are
                 the same words the rail filters by. */}
@@ -326,21 +362,35 @@ export function LeadDetail({
                   className="grid grid-cols-[5rem_minmax(0,1fr)_auto] items-baseline gap-x-3 px-3.5 py-2.5 text-[13px]"
                 >
                   <span className="text-muted">
-                    {c.kind === "person" ? "Štatutár" : c.kind === "email" ? "E-mail" : "Telefón"}
+                    {c.kind === "person"
+                      ? "Štatutár"
+                      : c.kind === "email"
+                        ? "E-mail"
+                        : "Telefón"}
                   </span>
                   <span className="min-w-0">
                     {c.kind === "email" ? (
-                      <a href={`mailto:${c.value}`} className="t break-all text-ink hover:text-lime-strong">
+                      <a
+                        href={`mailto:${c.value}`}
+                        className="t break-all text-ink hover:text-lime-strong"
+                      >
                         {c.value}
                       </a>
                     ) : c.kind === "phone" ? (
-                      <a href={`tel:${c.value}`} className="t text-ink hover:text-lime-strong">
+                      <a
+                        href={`tel:${c.value}`}
+                        className="t text-ink hover:text-lime-strong"
+                      >
                         {c.value}
                       </a>
                     ) : (
                       <span className="text-ink">{c.value}</span>
                     )}
-                    {c.role && <span className="ml-2 text-[12px] text-muted">{c.role}</span>}
+                    {c.role && (
+                      <span className="ml-2 text-[12px] text-muted">
+                        {c.role}
+                      </span>
+                    )}
                   </span>
                   <span className="text-[11.5px] text-muted">
                     {c.source_kind === "rpo" ? "register" : "web"}
@@ -372,7 +422,9 @@ export function LeadDetail({
                       </span>
                     )}
                     {ev.note && (
-                      <span className={ev.to_status ? "text-muted" : "text-ink"}>
+                      <span
+                        className={ev.to_status ? "text-muted" : "text-ink"}
+                      >
                         {ev.to_status ? ` — ${ev.note}` : ev.note}
                       </span>
                     )}
@@ -395,7 +447,13 @@ export function LeadDetail({
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
   return (
     <section className="mt-6">
       <h2 className="mb-2.5 text-[11.5px] font-medium uppercase tracking-wide text-muted">
@@ -470,7 +528,6 @@ function Ownership({
     </form>
   );
 }
-
 
 function PinnedNote({ lead }: { lead: LibraryLead }) {
   const [state, action, saving] = useActionState<ActionState | null, FormData>(

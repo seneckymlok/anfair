@@ -12,7 +12,7 @@
 
 import { useState } from "react";
 import { Library, type LibraryLead } from "@/components/library/Library";
-import { type Folder } from "@/components/library/FolderRail";
+import { type Folder } from "@/components/library/LibraryRail";
 import { WatchPanel, type WatchCard } from "@/components/WatchPanel";
 
 export function LibraryTabs({
