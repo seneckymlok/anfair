@@ -17,6 +17,8 @@
 
 import { naceLabel } from "@/lib/nace";
 
+const EUR = new Intl.NumberFormat("sk-SK", { maximumFractionDigits: 0 });
+
 export type DossierData = {
   company: {
     id: string;
@@ -32,6 +34,12 @@ export type DossierData = {
     site_signals: Record<string, unknown> | null;
   };
   statements: number;
+  financials: {
+    revenue_current_year: number | null;
+    revenue_previous_year: number | null;
+    revenue_growth_pct: number | null;
+    period: string | null;
+  } | null;
   contacts: {
     kind: string;
     value: string;
@@ -85,6 +93,33 @@ export function Dossier({ data }: { data: DossierData }) {
           </Row>
         </div>
       </section>
+
+      {data.financials && (
+        <section>
+          <p className="text-[11px] uppercase tracking-wide text-faint">
+            Tržby (RegisterUZ)
+          </p>
+          <div className="mt-1.5 divide-y divide-edge">
+            {data.financials.revenue_previous_year != null &&
+              data.financials.revenue_current_year != null && (
+                <Row label="Tržby">
+                  {EUR.format(data.financials.revenue_previous_year)} →{" "}
+                  {EUR.format(data.financials.revenue_current_year)} EUR
+                  {data.financials.period ? ` (${data.financials.period})` : ""}
+                </Row>
+              )}
+            {data.financials.revenue_growth_pct != null && (
+              <Row label="Medziročný rast">
+                {data.financials.revenue_growth_pct > 0 ? "+" : ""}
+                {data.financials.revenue_growth_pct} %
+              </Row>
+            )}
+            {data.financials.revenue_current_year == null && (
+              <Row label="Tržby">nenájdené v RegisterUZ</Row>
+            )}
+          </div>
+        </section>
+      )}
 
       <section>
         <p className="text-[11px] uppercase tracking-wide text-faint">Web</p>

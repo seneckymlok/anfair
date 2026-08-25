@@ -32,7 +32,9 @@ from . import (
     enrichment,
     prequalify,
     procurement,
+    revenue,
     sourcing,
+    vitality,
     watches,
 )
 from .db import close_pool, get_pool
@@ -130,6 +132,20 @@ async def _contact_prefetch() -> dict:
     return await contacts.prefetch_contacts()
 
 
+async def _vitality_check() -> dict:
+    """Read filing history, so the queue can tell trading from dormant.
+
+    Only for companies that can actually be rung: knowing a company with no
+    phone number stopped filing in 2014 changes nothing anybody does."""
+    return await vitality.check_vitality()
+
+
+async def _financial_growth_check() -> dict:
+    """Read revenue growth, so the call dossier can show tržby before a lead
+    exists -- the one thing knižnica had that the call queue did not."""
+    return await revenue.check_revenue()
+
+
 async def _watch_sweep() -> dict:
     return await watches.sweep()
 
@@ -150,6 +166,8 @@ JOBS = {
     "domain_match": _domain_match,
     "domain_verify": _domain_verify,
     "contact_prefetch": _contact_prefetch,
+    "vitality_check": _vitality_check,
+    "financial_growth_check": _financial_growth_check,
     "watch_sweep": _watch_sweep,
     "website_prefetch": _website_prefetch,
     "pool_prequalify": _pool_prequalify,
