@@ -25,6 +25,7 @@ import {
   IconLibrary,
   IconLogout,
   IconPhone,
+  IconPeople,
   IconPulse,
   IconSearch,
   IconSettings,
@@ -43,7 +44,14 @@ const NAV = [
   { href: "/kniha", label: "Knižnica", Icon: IconLibrary },
 ];
 
-const OWNER_NAV = { href: "/stav", label: "Stav", Icon: IconPulse };
+// Owner-only, and both for the same reason: they answer questions a member
+// does not have. Tím is per-person daily output, which is a management view --
+// the team's own picture of each other stays the weekly leaderboard on Moje,
+// deliberately ranked on clients rather than on how fast somebody can dial.
+const OWNER_NAV = [
+  { href: "/tim", label: "Tím", Icon: IconPeople },
+  { href: "/stav", label: "Stav", Icon: IconPulse },
+];
 
 export function AppShell({
   orgName,
@@ -64,7 +72,7 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const nav = isOwner ? [...NAV, OWNER_NAV] : NAV;
+  const nav = isOwner ? [...NAV, ...OWNER_NAV] : NAV;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -96,7 +104,10 @@ export function AppShell({
           </Link>
         </div>
 
-        <nav className="flex flex-col gap-0.5 px-2" aria-label="Hlavná navigácia">
+        <nav
+          className="flex flex-col gap-0.5 px-2"
+          aria-label="Hlavná navigácia"
+        >
           {nav.map(({ href, label, Icon }) => {
             const active = pathname === href;
             return (
@@ -182,7 +193,10 @@ export function AppShell({
           <Link href="/app" className="t">
             <Wordmark height={16} />
           </Link>
-          <nav className="flex items-center gap-1" aria-label="Hlavná navigácia">
+          <nav
+            className="flex items-center gap-1"
+            aria-label="Hlavná navigácia"
+          >
             {nav.map(({ href, label, Icon }) => (
               <Link
                 key={href}

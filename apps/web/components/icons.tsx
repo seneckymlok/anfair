@@ -116,6 +116,18 @@ export const IconClock = (p: IconProps) => (
   </Svg>
 );
 
+/** Two figures, for the team panel. The second is drawn as a shoulder and a
+ * partial head rather than a whole one: two complete circles at 16px read as
+ * a pair of eyes. */
+export const IconPeople = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="9" cy="8" r="3.25" />
+    <path d="M3 20a6 6 0 0 1 12 0" />
+    <path d="M16 5.5a3.25 3.25 0 0 1 0 6" />
+    <path d="M17.5 14.5A6 6 0 0 1 21 20" />
+  </Svg>
+);
+
 export const IconPlus = (p: IconProps) => (
   <Svg {...p}>
     <path d="M12 5v14M5 12h14" />
