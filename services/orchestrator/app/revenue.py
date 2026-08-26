@@ -60,7 +60,7 @@ async def check_revenue(limit: int = REVENUE_BATCH) -> dict:
 
     async def one(row):
         async with gate:
-            fields = (None, None, None, None)
+            fields = (None, None, None, None, None, None)
             try:
                 r = await financial_growth({"country": "SK", "ico": row["ico"]})
                 fields = (
@@ -68,6 +68,8 @@ async def check_revenue(limit: int = REVENUE_BATCH) -> dict:
                     r.get("revenue_previous_year"),
                     r.get("revenue_growth_pct"),
                     r.get("period"),
+                    r.get("profit_current_year"),
+                    r.get("profit_previous_year"),
                 )
             except ScraperError:
                 # No structured filing to read (PDF-only, no prior period).
@@ -85,6 +87,8 @@ async def check_revenue(limit: int = REVENUE_BATCH) -> dict:
                   revenue_previous_year = $3,
                   revenue_growth_pct = $4,
                   revenue_period = $5,
+                  profit_current_year = $6,
+                  profit_previous_year = $7,
                   financial_growth_checked_at = now()
             where id = $1""",
         results,

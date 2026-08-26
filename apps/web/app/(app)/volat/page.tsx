@@ -1,10 +1,5 @@
 import { CallQueue } from "@/components/call/CallQueue";
-import {
-  fetchCallCategories,
-  fetchNextCall,
-  fetchScoreboard,
-} from "@/lib/calls";
-import { ScoreStrip } from "@/components/call/ScoreStrip";
+import { fetchCallCategories, fetchNextCall } from "@/lib/calls";
 import { requireOrg } from "@/lib/org";
 import { supabaseServer } from "@/lib/supabase/server";
 
@@ -12,9 +7,7 @@ export const dynamic = "force-dynamic";
 
 export default async function CallPage() {
   const supabase = await supabaseServer();
-  const { user, orgId, org } = await requireOrg<{
-    weekly_client_target: number | null;
-  }>(supabase, "weekly_client_target");
+  const { user, orgId } = await requireOrg(supabase);
 
   // Calls this person settled today: the only number on this screen, because
   // a queue is easier to work when you can see it moving.
@@ -30,17 +23,15 @@ export default async function CallPage() {
   // next_call reserves the company it hands out, so this must stay off any
   // prefetch path: a hover that speculatively rendered this page would take a
   // company out of the pool for a visit that never happened.
-  const [{ count: doneToday }, categories, scores, firstCard] =
-    await Promise.all([
-      supabase
-        .from("call_attempts")
-        .select("id", { count: "exact", head: true })
-        .eq("actor_user_id", user.id)
-        .gte("settled_at", since.toISOString()),
-      fetchCallCategories(supabase, orgId),
-      fetchScoreboard(supabase, orgId),
-      fetchNextCall(supabase, orgId, null),
-    ]);
+  const [{ count: doneToday }, categories, firstCard] = await Promise.all([
+    supabase
+      .from("call_attempts")
+      .select("id", { count: "exact", head: true })
+      .eq("actor_user_id", user.id)
+      .gte("settled_at", since.toISOString()),
+    fetchCallCategories(supabase, orgId),
+    fetchNextCall(supabase, orgId, null),
+  ]);
 
   return (
     /* The layout's <main> is overflow-hidden so master-detail pages can scroll
@@ -48,18 +39,17 @@ export default async function CallPage() {
        scroll container or it is simply clipped at the fold. */
     <div className="scroll-y h-full">
       <div className="mx-auto max-w-lg px-6 py-10">
+        {/* The subtitle and the score strip are gone. Both were addressed to
+            somebody opening this screen for the first time, and it is opened
+            forty times an hour by people who know exactly what it is -- so
+            every hand-out pushed the company and its phone number further down
+            to re-explain the page and re-state a weekly total that had not
+            moved. Where the team stands is on Moje, which is the screen for
+            standing back and looking. This one is for the next call. */}
         <h1 className="text-center font-serif text-[30px] tracking-tight">
           Volať
         </h1>
-        <p className="mx-auto mt-2 max-w-xs text-center text-[13.5px] leading-relaxed text-muted">
-          Jedna firma naraz. Zavolaj a povedz, ako to dopadlo.
-        </p>
-        <div className="mt-8">
-          <ScoreStrip
-            me={scores.find((s) => s.user_id === user.id) ?? null}
-            target={org?.weekly_client_target ?? 3}
-            orgId={orgId}
-          />
+        <div className="mt-7">
           <CallQueue
             done={doneToday ?? 0}
             categories={categories}

@@ -95,6 +95,32 @@ def _income_table(payload: dict) -> dict | None:
     return None
 
 
+def _profit_row(template: dict) -> int | None:
+    """The net-profit row of an income-statement template, matched by its own
+    label rather than by number.
+
+    Row numbers move between templates -- 61 in template 699 is not 61
+    everywhere -- so hardcoding one would silently read a different line for
+    older filings, and a wrong profit told to somebody mid-call is exactly the
+    failure this codebase spends its effort avoiding.
+
+    "po zdanení" specifically, not "pred zdanením" and not either of the two
+    partial results above it: what a caller means by "zisk" is what the
+    company actually kept.
+    """
+    table = _income_table(template)
+    if table is None:
+        return None
+    for row in table.get("riadky", []):
+        row_no = row.get("cisloRiadku")
+        text = ((row.get("text") or {}).get("sk") or "").lower()
+        if not row_no:
+            continue
+        if "výsledok hospodárenia" in text and "po zdanení" in text:
+            return row_no
+    return None
+
+
 def _revenue_rows(template: dict) -> tuple[int | None, list[int], int]:
     """(net-turnover row, fallback sales rows, total row count) for the
     income-statement table of a template. Fallback rows are the operating sales
@@ -133,6 +159,7 @@ async def _statement_revenue(client: httpx.AsyncClient, stmt: dict) -> dict | No
         net_row, sales_rows, nrows = _revenue_rows(template)
         if not nrows:
             continue
+        profit_row = _profit_row(template)
         data = table["data"]
         ncols = max(1, len(data) // nrows)
 
@@ -145,10 +172,20 @@ async def _statement_revenue(client: httpx.AsyncClient, stmt: dict) -> dict | No
             parts = [p for p in parts if p is not None]
             return sum(parts) if parts else None
 
+        def profit(col: int) -> float | None:
+            if profit_row is None:
+                return None
+            return _cell(data, ncols, profit_row, col)
+
         title = content.get("titulnaStrana") or {}
         return {
             "current": revenue(0),
             "previous": revenue(ncols - 1) if ncols > 1 else None,
+            # Profit rides along on the same request. It is read best-effort:
+            # a filing whose template has no such row still yields revenue,
+            # and revenue is what the growth signal is scored on.
+            "profit_current": profit(0),
+            "profit_previous": profit(ncols - 1) if ncols > 1 else None,
             "period_from": title.get("obdobieOd") or stmt.get("obdobieOd"),
             "period_to": title.get("obdobieDo") or stmt.get("obdobieDo"),
             "prev_from": title.get("predchadzajuceObdobieOd"),
@@ -239,10 +276,16 @@ async def financial_growth(params: dict) -> dict:
         prev_ann = _annualized(previous, prev_months)
         growth_pct = round((cur_ann - prev_ann) / prev_ann * 100, 1)
 
+        # Profit is reported as filed, never annualised. Scaling a part-year
+        # loss by 12/months invents a number nobody filed, and unlike revenue
+        # it is not being compared year to year here -- it is being read out
+        # loud to somebody about to ring the company.
         return {
             "revenue_current_year": cur_ann,
             "revenue_previous_year": prev_ann,
             "revenue_growth_pct": growth_pct,
+            "profit_current_year": extracted.get("profit_current"),
+            "profit_previous_year": extracted.get("profit_previous"),
             # Extra context (output_schema allows additional properties):
             "period": f"{extracted['period_from']}..{extracted['period_to']}",
             "annualized": (cur_months != 12 or prev_months != 12),
